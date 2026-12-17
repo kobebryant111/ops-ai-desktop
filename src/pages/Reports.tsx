@@ -4,10 +4,24 @@ import { MarkdownView } from '../components/MarkdownView';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Card, PageHeader } from '../components/ui/Card';
-import { Input } from '../components/ui/Input';
+import { Input, Select } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
-import { downloadTextFile, safeFilename } from '../utils/download';
+import { downloadTextFile, exportReportHtml, exportReportWord, safeFilename } from '../utils/download';
 import type { ReportDetail, ReportSummary } from '../types';
+
+function riskBadge(risk?: string) {
+  if (risk === 'high') return <Badge variant="danger">高风险</Badge>;
+  if (risk === 'medium') return <Badge variant="warning">中风险</Badge>;
+  if (risk === 'low') return <Badge variant="success">低风险</Badge>;
+  return null;
+}
+
+function healthBadge(health?: string) {
+  if (health === 'abnormal') return <Badge variant="danger">异常</Badge>;
+  if (health === 'subhealthy') return <Badge variant="warning">亚健康</Badge>;
+  if (health === 'healthy') return <Badge variant="success">健康</Badge>;
+  return null;
+}
 
 function isHealthReport(scenarioId?: string, title?: string) {
   if (scenarioId?.startsWith('health_')) return true;
@@ -54,6 +68,11 @@ function ReportIcon() {
 export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
   const [reports, setReports] = useState<ReportSummary[]>([]);
   const [keyword, setKeyword] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'all' | 'health' | 'fault'>('all');
+  const [riskFilter, setRiskFilter] = useState<'all' | 'high' | 'medium' | 'low'>('all');
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [comparePair, setComparePair] = useState<[ReportDetail, ReportDetail] | null>(null);
   const [selected, setSelected] = useState<ReportDetail | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [loadingId, setLoadingId] = useState<string | null>(null);
@@ -67,6 +86,14 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
   }, [load]);
 
   const open = async (id: string) => {
+    if (compareMode) {
+      setCompareIds((prev) => {
+        if (prev.includes(id)) return prev.filter((x) => x !== id);
+        if (prev.length >= 2) return [prev[1], id];
+        return [...prev, id];
+      });
+      return;
+    }
     setLoadingId(id);
     try {
       const detail = await api.getReport(id);
@@ -75,6 +102,12 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
     } finally {
       setLoadingId(null);
     }
+  };
+
+  const runCompare = async () => {
+    if (compareIds.length !== 2) return;
+    const [a, b] = await Promise.all([api.getReport(compareIds[0]), api.getReport(compareIds[1])]);
+    setComparePair([a, b]);
   };
 
   useEffect(() => {
@@ -103,6 +136,15 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
     await navigator.clipboard.writeText(content);
   };
 
+  const filteredReports = useMemo(() => {
+    return reports.filter((r) => {
+      if (typeFilter === 'health' && !isHealthReport(r.scenario_id, r.title)) return false;
+      if (typeFilter === 'fault' && !isFaultReport(r.scenario_id, r.title)) return false;
+      if (riskFilter !== 'all' && r.risk_level !== riskFilter) return false;
+      return true;
+    });
+  }, [reports, typeFilter, riskFilter]);
+
   const stats = useMemo(() => ({
     total: reports.length,
     health: reports.filter((r) => isHealthReport(r.scenario_id, r.title)).length,
@@ -113,20 +155,49 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
     <div className="max-w-[1400px] mx-auto space-y-6 pb-8">
       <PageHeader
         title="报告归档"
-        subtitle="AI 诊断与故障分析报告，支持预览与下载"
+        subtitle="AI 诊断与故障分析报告，支持多维筛选、对比与多格式导出"
         action={(
-          <div className="flex gap-2 w-full sm:w-auto">
+          <div className="flex flex-wrap gap-2 w-full sm:w-auto">
             <Input
-              className="w-full sm:w-64"
+              className="w-full sm:w-52"
               placeholder="搜索报告标题…"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') load(); }}
             />
+            <Select className="w-28" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}>
+              <option value="all">全部类型</option>
+              <option value="health">健康诊断</option>
+              <option value="fault">故障分析</option>
+            </Select>
+            <Select className="w-28" value={riskFilter} onChange={(e) => setRiskFilter(e.target.value as typeof riskFilter)}>
+              <option value="all">全部风险</option>
+              <option value="high">高风险</option>
+              <option value="medium">中风险</option>
+              <option value="low">低风险</option>
+            </Select>
             <Button variant="primary" size="sm" onClick={load}>查询</Button>
+            <Button
+              variant={compareMode ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => { setCompareMode(!compareMode); setCompareIds([]); }}
+            >
+              {compareMode ? '退出对比' : '历史对比'}
+            </Button>
           </div>
         )}
       />
+
+      {compareMode && (
+        <div className="rounded-xl border border-accent/30 bg-accent/5 px-4 py-3 flex items-center justify-between gap-3">
+          <span className="text-sm text-text-primary">
+            已选择 <strong className="text-accent">{compareIds.length}/2</strong> 份报告进行对比
+          </span>
+          <Button size="sm" variant="primary" disabled={compareIds.length !== 2} onClick={runCompare}>
+            开始对比
+          </Button>
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-3">
         <Card className="flex-1 min-w-[140px]" padding={false}>
@@ -149,7 +220,7 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
         </Card>
       </div>
 
-      {reports.length === 0 ? (
+      {filteredReports.length === 0 ? (
         <Card className="py-16">
           <div className="text-center max-w-md mx-auto">
             <div className="w-14 h-14 rounded-2xl bg-surface-elevated text-accent mx-auto flex items-center justify-center mb-4">
@@ -163,23 +234,30 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
         </Card>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {reports.map((r) => {
+          {filteredReports.map((r) => {
             const kind = reportKind(r.scenario_id, r.title);
             const loading = loadingId === r.id;
+            const isPicked = compareIds.includes(r.id);
             return (
               <button
                 key={r.id}
                 type="button"
                 disabled={loading}
                 onClick={() => open(r.id)}
-                className="group text-left bg-surface rounded-2xl border border-border shadow-card hover:border-accent/35 hover:shadow-glow transition-all duration-200 overflow-hidden disabled:opacity-60"
+                className={`group text-left bg-surface rounded-2xl border shadow-card hover:border-accent/35 hover:shadow-glow transition-all duration-200 overflow-hidden disabled:opacity-60 ${
+                  isPicked ? 'border-accent ring-2 ring-accent/30' : 'border-border'
+                }`}
               >
                 <div className="px-5 pt-5 pb-4 border-b border-border/70 bg-gradient-to-br from-accent/5 to-transparent">
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start justify-between gap-2">
                     <div className="w-10 h-10 rounded-xl bg-accent/10 text-accent flex items-center justify-center shrink-0 group-hover:bg-accent group-hover:text-white transition-colors">
                       <ReportIcon />
                     </div>
-                    <Badge variant={kind.variant}>{kind.label}</Badge>
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {healthBadge(r.health_status)}
+                      {riskBadge(r.risk_level)}
+                      <Badge variant={kind.variant}>{kind.label}</Badge>
+                    </div>
                   </div>
                   <h3 className="font-semibold text-text-primary mt-4 mb-0 line-clamp-2 leading-snug group-hover:text-accent transition-colors">
                     {r.title}
@@ -216,7 +294,13 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
             <p className="text-xs text-text-muted m-0">Markdown 格式 · 可下载后在 IDE 或文档工具中编辑</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="primary" onClick={() => handleDownload(selected)}>
-                下载报告
+                下载 .md
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => exportReportHtml(selected.title, selected.created_at, selected.markdown)}>
+                导出 HTML
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => exportReportWord(selected.title, selected.created_at, selected.markdown)}>
+                导出 Word
               </Button>
               <Button size="sm" variant="secondary" onClick={() => handleCopy(selected.markdown)}>
                 复制内容
@@ -243,6 +327,36 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
               <MarkdownView content={selected.markdown} />
             </div>
           </>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!comparePair}
+        onClose={() => setComparePair(null)}
+        title="历史诊断对比"
+        subtitle={comparePair ? `${comparePair[0].title} (${comparePair[0].created_at}) vs ${comparePair[1].title} (${comparePair[1].created_at})` : undefined}
+        size="xl"
+      >
+        {comparePair && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {comparePair.map((rep) => (
+              <div key={rep.id} className="rounded-xl border border-border bg-surface-elevated/30 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+                  <div>
+                    <h4 className="text-sm font-semibold m-0">{rep.title}</h4>
+                    <p className="text-xs text-text-muted m-0">{rep.created_at}</p>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {healthBadge(rep.health_status)}
+                    {riskBadge(rep.risk_level)}
+                  </div>
+                </div>
+                <div className="max-h-[55vh] overflow-y-auto pr-1">
+                  <MarkdownView content={rep.markdown} />
+                </div>
+              </div>
+            ))}
+          </div>
         )}
       </Modal>
     </div>

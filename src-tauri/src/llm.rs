@@ -75,6 +75,109 @@ pub async fn chat_completion_with_system(
     Ok(content)
 }
 
+pub async fn chat_completion_stream_with_system<F>(
+    settings: &Settings,
+    system_prompt: &str,
+    user_prompt: &str,
+    mut on_chunk: F,
+) -> Result<String, String>
+where
+    F: FnMut(&str),
+{
+    if !settings.ai_enabled {
+        let mock = build_mock_report(user_prompt);
+        on_chunk(&mock);
+        return Ok(mock);
+    }
+    if settings.ai_base_url.is_empty() || settings.ai_api_key.is_empty() {
+        return Err("请先配置 AI API 地址和 Key".to_string());
+    }
+
+    let url = format!(
+        "{}/chat/completions",
+        settings.ai_base_url.trim_end_matches('/')
+    );
+    let body = json!({
+        "model": settings.ai_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt}
+        ],
+        "temperature": 0.2,
+        "stream": true
+    });
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(settings.ai_timeout_ms))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut resp = client
+        .post(url)
+        .header("Authorization", format!("Bearer {}", settings.ai_api_key))
+        .header("Content-Type", "application/json")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("调用大模型失败: {}", e))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("HTTP {} {}", status, truncate(&text, 500)));
+    }
+
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
+
+    if !content_type.contains("text/event-stream") {
+        let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let content = value["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if content.is_empty() {
+            return Err("大模型返回为空".to_string());
+        }
+        on_chunk(&content);
+        return Ok(content);
+    }
+
+    let mut full = String::new();
+    let mut line_buf = String::new();
+    while let Some(bytes) = resp.chunk().await.map_err(|e| format!("流式读取失败: {e}"))? {
+        let s = String::from_utf8_lossy(&bytes);
+        line_buf.push_str(&s);
+        while let Some(pos) = line_buf.find('\n') {
+            let line = line_buf[..pos].trim().to_string();
+            line_buf.drain(..=pos);
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data == "[DONE]" || data.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+                    if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
+                        if !delta.is_empty() {
+                            full.push_str(delta);
+                            on_chunk(delta);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if full.is_empty() {
+        return Err("大模型返回为空".to_string());
+    }
+    Ok(full)
+}
+
 pub async fn chat_with_history(
     settings: &Settings,
     system: &str,
@@ -149,6 +252,47 @@ pub fn extract_report_summary(markdown: &str) -> String {
         }
     }
     "点击查看完整报告".to_string()
+}
+
+/// Extracts `(risk_level, health_status)` from structured report markdown.
+pub fn extract_report_meta(markdown: &str) -> (Option<String>, Option<String>) {
+    let risk = if let Some(sec) = extract_section_by_heading(markdown, "风险等级") {
+        let t = sec.trim();
+        if t.contains('高') {
+            Some("high".to_string())
+        } else if t.contains('中') {
+            Some("medium".to_string())
+        } else if t.contains('低') {
+            Some("low".to_string())
+        } else {
+            None
+        }
+    } else if markdown.contains("高风险") || markdown.contains("风险等级：高") {
+        Some("high".to_string())
+    } else if markdown.contains("中风险") || markdown.contains("风险等级：中") {
+        Some("medium".to_string())
+    } else if markdown.contains("低风险") || markdown.contains("风险等级：低") {
+        Some("low".to_string())
+    } else {
+        None
+    };
+
+    let health = if let Some(sec) = extract_section_by_heading(markdown, "综合健康结论") {
+        let t = sec.trim();
+        if t.contains("异常") {
+            Some("abnormal".to_string())
+        } else if t.contains("亚健康") {
+            Some("subhealthy".to_string())
+        } else if t.contains("健康") {
+            Some("healthy".to_string())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    (risk, health)
 }
 
 fn extract_section_by_heading(markdown: &str, heading: &str) -> Option<String> {

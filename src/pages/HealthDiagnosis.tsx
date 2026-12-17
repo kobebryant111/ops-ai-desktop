@@ -16,7 +16,7 @@ interface Props {
   nav: NavContext;
 }
 
-type TargetCategory = 'server' | 'java';
+type TargetCategory = 'server' | 'java' | 'mysql' | 'redis' | 'nginx';
 type Phase = 'idle' | 'checking' | 'reporting' | 'done' | 'failed';
 
 const CATEGORY_META: Record<TargetCategory, { label: string; hint: string; scenarioId: string; description: string }> = {
@@ -31,6 +31,24 @@ const CATEGORY_META: Record<TargetCategory, { label: string; hint: string; scena
     hint: '进程 · 端口 · JVM · GC · 线程 · 日志',
     scenarioId: 'health_java',
     description: '评估 Java 进程、JVM 与应用日志健康度',
+  },
+  mysql: {
+    label: 'MySQL 健康检查',
+    hint: '进程 · 连接数 · InnoDB · 慢查询 · 日志',
+    scenarioId: 'health_mysql',
+    description: '评估 MySQL 连接、锁与错误日志状态',
+  },
+  redis: {
+    label: 'Redis 健康检查',
+    hint: '内存 · 命中率 · 持久化 · 慢日志',
+    scenarioId: 'health_redis',
+    description: '评估 Redis 内存碎片、客户端与慢日志',
+  },
+  nginx: {
+    label: 'Nginx 健康检查',
+    hint: 'Worker · 端口 · 配置语法 · 错误日志',
+    scenarioId: 'health_nginx',
+    description: '评估 Nginx 进程、配置与 5xx 异常状态',
   },
 };
 
@@ -69,9 +87,14 @@ export function HealthDiagnosisPage({ nav }: Props) {
   const [msg, setMsg] = useState('');
   const [msgOk, setMsgOk] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [activeDiagnosisId, setActiveDiagnosisId] = useState('');
+  const [streamingMarkdown, setStreamingMarkdown] = useState('');
 
   const scenarioId = CATEGORY_META[category].scenarioId;
-  const javaResources = useMemo(() => resources.filter((r) => r.type === 'java'), [resources]);
+  const typedResources = useMemo(
+    () => (category === 'server' ? [] : resources.filter((r) => r.type === category)),
+    [resources, category],
+  );
   const reportMarkdown = useMemo(() => getReportMarkdown(result), [result]);
   const selectedServer = servers.find((s) => s.id === serverId);
 
@@ -110,11 +133,11 @@ export function HealthDiagnosisPage({ nav }: Props) {
   }, [serverId]);
 
   useEffect(() => {
-    if (category === 'java' && resourceId && !javaResources.some((r) => r.id === resourceId)) {
-      setResourceId(javaResources[0]?.id || '');
+    if (category !== 'server' && resourceId && !typedResources.some((r) => r.id === resourceId)) {
+      setResourceId(typedResources[0]?.id || '');
     }
     if (category === 'server') setResourceId('');
-  }, [category, javaResources, resourceId]);
+  }, [category, typedResources, resourceId]);
 
   const loadPlan = useCallback(async (id: string) => {
     const plan = await api.getScenarioPlan(id);
@@ -162,8 +185,8 @@ export function HealthDiagnosisPage({ nav }: Props) {
       flash('请选择服务器', false);
       return;
     }
-    if (category === 'java' && !resourceId) {
-      flash('请选择 Java 应用', false);
+    if (category !== 'server' && !resourceId) {
+      flash(`请选择 ${CATEGORY_META[category].label.replace('健康检查', '')} 资源`, false);
       return;
     }
 
@@ -183,22 +206,26 @@ export function HealthDiagnosisPage({ nav }: Props) {
 
       const { diagnosis_id } = await api.collectDiagnosisEvidence({
         server_id: serverId,
-        resource_id: category === 'java' ? resourceId : undefined,
+        resource_id: category !== 'server' ? resourceId : undefined,
         scenario_id: scenarioId,
         user_note: userNote || undefined,
         plan_markdown: planDirty ? planMarkdown : undefined,
       });
       currentId = diagnosis_id;
+      setActiveDiagnosisId(diagnosis_id);
       setStatus('pending');
 
       await waitForStatus(diagnosis_id, ['evidence_ready'], onStatusTick);
 
       setPhase('reporting');
+      setStreamingMarkdown('');
       flash('检查完成，正在生成 AI 健康报告…', true);
       await api.analyzeDiagnosis(diagnosis_id);
       setStatus('analyzing');
 
-      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick);
+      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick, (text) => {
+        setStreamingMarkdown(text);
+      });
 
       const res = await api.getDiagnosisResult(diagnosis_id);
       const markdown = getReportMarkdown(res);
@@ -219,7 +246,14 @@ export function HealthDiagnosisPage({ nav }: Props) {
       }
     } finally {
       setBusy(false);
+      setActiveDiagnosisId('');
+      setStreamingMarkdown('');
     }
+  };
+
+  const cancelCurrent = async () => {
+    if (!activeDiagnosisId) return;
+    await api.cancelDiagnosis(activeDiagnosisId).catch(console.error);
   };
 
   const saveReport = async () => {
@@ -233,7 +267,7 @@ export function HealthDiagnosisPage({ nav }: Props) {
     phase === 'checking' ? '健康检查中…' :
     reportMarkdown ? '重新诊断' : '开始 AI 诊断';
 
-  const canStart = !busy && !!serverId && (category !== 'java' || !!resourceId);
+  const canStart = !busy && !!serverId && (category === 'server' || !!resourceId);
 
   return (
     <div className="max-w-[1200px] mx-auto space-y-6 pb-10">
@@ -252,10 +286,23 @@ export function HealthDiagnosisPage({ nav }: Props) {
         <div className="rounded-xl border border-accent/30 bg-accent/5 px-4 py-3 flex items-center gap-3">
           <span className="inline-block w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" />
           <span className="text-sm">{statusLabel(status, phase)}</span>
-          {steps.length > 0 && (
+          {busy && streamingMarkdown && (
+        <Card title="AI 报告生成中（实时输出）">
+          <div className="max-h-[360px] overflow-y-auto pr-2">
+            <MarkdownView content={streamingMarkdown} />
+          </div>
+        </Card>
+      )}
+
+      {steps.length > 0 && (
             <span className="text-xs text-text-muted ml-auto">
               {steps.filter((s) => s.status === 'success').length}/{steps.length} 项
             </span>
+          )}
+          {activeDiagnosisId && (
+            <Button size="sm" variant="ghost" onClick={cancelCurrent} className={steps.length > 0 ? '' : 'ml-auto'}>
+              停止
+            </Button>
           )}
         </div>
       )}
@@ -269,18 +316,18 @@ export function HealthDiagnosisPage({ nav }: Props) {
           </Button>
         )}
       >
-        <div className={`grid gap-3 ${category === 'java' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+        <div className={`grid gap-3 ${category !== 'server' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
           <Field label="服务器">
             <Select value={serverId} disabled={busy} onChange={(e) => { setServerId(e.target.value); setResourceId(''); resetSession(); }}>
               <option value="">请选择</option>
               {servers.map((s) => <option key={s.id} value={s.id}>{s.name} · {s.host}</option>)}
             </Select>
           </Field>
-          {category === 'java' && (
-            <Field label="Java 应用">
+          {category !== 'server' && (
+            <Field label={`${category.toUpperCase()} 资源`}>
               <Select value={resourceId} disabled={busy} onChange={(e) => { setResourceId(e.target.value); resetSession(); }}>
                 <option value="">请选择</option>
-                {javaResources.map((r) => <option key={r.id} value={r.id}>{r.name}{r.port ? ` :${r.port}` : ''}</option>)}
+                {typedResources.map((r) => <option key={r.id} value={r.id}>{r.name}{r.port ? ` :${r.port}` : ''}</option>)}
               </Select>
             </Field>
           )}

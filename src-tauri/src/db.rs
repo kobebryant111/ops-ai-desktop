@@ -1,3 +1,4 @@
+use crate::crypto::{decrypt_secret, encrypt_secret};
 use crate::models::*;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
@@ -66,8 +67,20 @@ CREATE TABLE IF NOT EXISTS reports (
   ref_id TEXT NOT NULL,
   title TEXT NOT NULL,
   summary TEXT,
+  risk_level TEXT,
+  health_status TEXT,
   markdown TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS custom_scenarios (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'server',
+  plan_markdown TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_resources_server ON resources(server_id);
@@ -89,20 +102,50 @@ pub fn init_db(path: &PathBuf) -> Result<Connection> {
     Ok(conn)
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
+fn ensure_columns(conn: &Connection, table: &str, defs: &[(&str, &str)]) -> Result<()> {
     let cols: Vec<String> = conn
-        .prepare("PRAGMA table_info(resources)")?
+        .prepare(&format!("PRAGMA table_info({table})"))?
         .query_map([], |row| row.get(1))?
         .collect::<Result<Vec<_>, _>>()?;
-    if !cols.iter().any(|c| c == "last_probe_status") {
-        conn.execute("ALTER TABLE resources ADD COLUMN last_probe_status TEXT", [])?;
+    for (col, ty) in defs {
+        if !cols.iter().any(|c| c == col) {
+            conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"), [])?;
+        }
     }
-    if !cols.iter().any(|c| c == "last_probe_at") {
-        conn.execute("ALTER TABLE resources ADD COLUMN last_probe_at TEXT", [])?;
-    }
-    if !cols.iter().any(|c| c == "last_probe_message") {
-        conn.execute("ALTER TABLE resources ADD COLUMN last_probe_message TEXT", [])?;
-    }
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    ensure_columns(
+        conn,
+        "resources",
+        &[
+            ("last_probe_status", "TEXT"),
+            ("last_probe_at", "TEXT"),
+            ("last_probe_message", "TEXT"),
+        ],
+    )?;
+    ensure_columns(
+        conn,
+        "servers",
+        &[
+            ("auth_type", "TEXT NOT NULL DEFAULT 'password'"),
+            ("private_key", "TEXT"),
+            ("passphrase", "TEXT"),
+            ("bastion_host", "TEXT"),
+            ("bastion_port", "INTEGER"),
+            ("bastion_username", "TEXT"),
+            ("bastion_password", "TEXT"),
+            ("bastion_auth_type", "TEXT"),
+            ("bastion_private_key", "TEXT"),
+            ("bastion_passphrase", "TEXT"),
+        ],
+    )?;
+    ensure_columns(
+        conn,
+        "reports",
+        &[("risk_level", "TEXT"), ("health_status", "TEXT")],
+    )?;
     backfill_reports(conn)?;
     refresh_report_summaries(conn)?;
     Ok(())
@@ -140,9 +183,10 @@ fn refresh_report_summaries(conn: &Connection) -> Result<()> {
         .collect::<Result<_, _>>()?;
     for (id, markdown) in rows {
         let summary = crate::llm::extract_report_summary(&markdown);
+        let (risk, health) = crate::llm::extract_report_meta(&markdown);
         conn.execute(
-            "UPDATE reports SET summary = ?1 WHERE id = ?2",
-            params![summary, id],
+            "UPDATE reports SET summary = ?1, risk_level = COALESCE(risk_level, ?2), health_status = COALESCE(health_status, ?3) WHERE id = ?4",
+            params![summary, risk, health, id],
         )?;
     }
     Ok(())
@@ -161,7 +205,7 @@ pub fn get_settings(conn: &Connection) -> Result<Settings> {
         match k.as_str() {
             "ai_enabled" => settings.ai_enabled = v == "true",
             "ai_base_url" => settings.ai_base_url = v,
-            "ai_api_key" => settings.ai_api_key = v,
+            "ai_api_key" => settings.ai_api_key = decrypt_secret(&v),
             "ai_model" => settings.ai_model = v,
             "ai_timeout_ms" => settings.ai_timeout_ms = v.parse().unwrap_or(120_000),
             "ssh_default_port" => settings.ssh_default_port = v.parse().unwrap_or(22),
@@ -178,7 +222,7 @@ pub fn save_settings(conn: &Connection, settings: &Settings) -> Result<()> {
     let pairs = [
         ("ai_enabled", settings.ai_enabled.to_string()),
         ("ai_base_url", settings.ai_base_url.clone()),
-        ("ai_api_key", settings.ai_api_key.clone()),
+        ("ai_api_key", encrypt_secret(&settings.ai_api_key)),
         ("ai_model", settings.ai_model.clone()),
         ("ai_timeout_ms", settings.ai_timeout_ms.to_string()),
         ("ssh_default_port", settings.ssh_default_port.to_string()),
@@ -201,23 +245,43 @@ pub fn save_settings(conn: &Connection, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
+fn decrypt_opt(v: Option<String>) -> Option<String> {
+    v.map(|s| decrypt_secret(&s))
+}
+
+fn encrypt_opt(v: Option<&str>) -> Option<String> {
+    v.map(encrypt_secret)
+}
+
 fn map_server(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
+    let raw_password: String = row.get("password")?;
+    let auth_type: Option<String> = row.get("auth_type").ok();
     Ok(Server {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        host: row.get(2)?,
-        port: row.get(3)?,
-        username: row.get(4)?,
-        password: row.get(5)?,
-        env: row.get(6)?,
-        os_type: row.get(7)?,
-        tags: row.get(8)?,
-        remark: row.get(9)?,
-        last_probe_status: row.get(10)?,
-        last_probe_at: row.get(11)?,
-        last_probe_message: row.get(12)?,
-        created_at: row.get(13)?,
-        updated_at: row.get(14)?,
+        id: row.get("id")?,
+        name: row.get("name")?,
+        host: row.get("host")?,
+        port: row.get("port")?,
+        username: row.get("username")?,
+        password: decrypt_secret(&raw_password),
+        auth_type: auth_type.unwrap_or_else(|| "password".to_string()),
+        private_key: decrypt_opt(row.get("private_key").ok().flatten()),
+        passphrase: decrypt_opt(row.get("passphrase").ok().flatten()),
+        bastion_host: row.get("bastion_host").ok().flatten(),
+        bastion_port: row.get("bastion_port").ok().flatten(),
+        bastion_username: row.get("bastion_username").ok().flatten(),
+        bastion_password: decrypt_opt(row.get("bastion_password").ok().flatten()),
+        bastion_auth_type: row.get("bastion_auth_type").ok().flatten(),
+        bastion_private_key: decrypt_opt(row.get("bastion_private_key").ok().flatten()),
+        bastion_passphrase: decrypt_opt(row.get("bastion_passphrase").ok().flatten()),
+        env: row.get("env")?,
+        os_type: row.get("os_type")?,
+        tags: row.get("tags")?,
+        remark: row.get("remark")?,
+        last_probe_status: row.get("last_probe_status")?,
+        last_probe_at: row.get("last_probe_at")?,
+        last_probe_message: row.get("last_probe_message")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
     })
 }
 
@@ -258,16 +322,27 @@ pub fn get_server(conn: &Connection, id: &str) -> Result<Option<Server>> {
 pub fn create_server(conn: &Connection, input: &ServerInput) -> Result<Server> {
     let id = Uuid::new_v4().to_string();
     let now = now_iso();
+    let auth_type = input.auth_type.as_deref().unwrap_or("password");
     conn.execute(
-        "INSERT INTO servers (id,name,host,port,username,password,env,os_type,tags,remark,created_at,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        "INSERT INTO servers (id,name,host,port,username,password,auth_type,private_key,passphrase,bastion_host,bastion_port,bastion_username,bastion_password,bastion_auth_type,bastion_private_key,bastion_passphrase,env,os_type,tags,remark,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             id,
             input.name,
             input.host,
             input.port,
             input.username,
-            input.password,
+            encrypt_secret(&input.password),
+            auth_type,
+            encrypt_opt(input.private_key.as_deref()),
+            encrypt_opt(input.passphrase.as_deref()),
+            input.bastion_host,
+            input.bastion_port,
+            input.bastion_username,
+            encrypt_opt(input.bastion_password.as_deref()),
+            input.bastion_auth_type,
+            encrypt_opt(input.bastion_private_key.as_deref()),
+            encrypt_opt(input.bastion_passphrase.as_deref()),
             input.env,
             input.os_type,
             input.tags,
@@ -286,14 +361,25 @@ pub fn update_server(conn: &Connection, id: &str, input: &ServerInput) -> Result
         Some(s) if !s.trim().is_empty() => input.os_type.clone(),
         _ => existing.os_type,
     };
+    let auth_type = input.auth_type.as_deref().unwrap_or("password");
     conn.execute(
-        "UPDATE servers SET name=?1,host=?2,port=?3,username=?4,password=?5,env=?6,os_type=?7,tags=?8,remark=?9,updated_at=?10 WHERE id=?11",
+        "UPDATE servers SET name=?1,host=?2,port=?3,username=?4,password=?5,auth_type=?6,private_key=?7,passphrase=?8,bastion_host=?9,bastion_port=?10,bastion_username=?11,bastion_password=?12,bastion_auth_type=?13,bastion_private_key=?14,bastion_passphrase=?15,env=?16,os_type=?17,tags=?18,remark=?19,updated_at=?20 WHERE id=?21",
         params![
             input.name,
             input.host,
             input.port,
             input.username,
-            input.password,
+            encrypt_secret(&input.password),
+            auth_type,
+            encrypt_opt(input.private_key.as_deref()),
+            encrypt_opt(input.passphrase.as_deref()),
+            input.bastion_host,
+            input.bastion_port,
+            input.bastion_username,
+            encrypt_opt(input.bastion_password.as_deref()),
+            input.bastion_auth_type,
+            encrypt_opt(input.bastion_private_key.as_deref()),
+            encrypt_opt(input.bastion_passphrase.as_deref()),
             input.env,
             os_type,
             input.tags,
@@ -746,6 +832,7 @@ pub fn save_report_from_diagnosis(
     }
     let title = diagnosis_report_title(conn, diagnosis, scenario_label);
     let summary = crate::llm::extract_report_summary(&markdown);
+    let (risk_level, health_status) = crate::llm::extract_report_meta(&markdown);
     let existing: Option<String> = conn
         .query_row(
             "SELECT id FROM reports WHERE ref_id = ?1 LIMIT 1",
@@ -755,22 +842,22 @@ pub fn save_report_from_diagnosis(
         .ok();
     if let Some(id) = existing {
         conn.execute(
-            "UPDATE reports SET title=?1, summary=?2, markdown=?3, created_at=?4 WHERE id=?5",
-            params![title, summary, markdown, now_iso(), id],
+            "UPDATE reports SET title=?1, summary=?2, risk_level=?3, health_status=?4, markdown=?5, created_at=?6 WHERE id=?7",
+            params![title, summary, risk_level, health_status, markdown, now_iso(), id],
         )?;
         return Ok(id);
     }
     let id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO reports (id,type,ref_id,title,summary,markdown,created_at) VALUES (?1,'diagnosis',?2,?3,?4,?5,?6)",
-        params![id, diagnosis.id, title, summary, markdown, now_iso()],
+        "INSERT INTO reports (id,type,ref_id,title,summary,risk_level,health_status,markdown,created_at) VALUES (?1,'diagnosis',?2,?3,?4,?5,?6,?7,?8)",
+        params![id, diagnosis.id, title, summary, risk_level, health_status, markdown, now_iso()],
     )?;
     Ok(id)
 }
 
 pub fn list_reports(conn: &Connection, keyword: Option<&str>) -> Result<Vec<ReportSummary>> {
     let mut sql = String::from(
-        "SELECT r.id, r.type, r.title, r.summary, r.created_at, d.scenario_id
+        "SELECT r.id, r.type, r.title, r.summary, r.created_at, d.scenario_id, r.risk_level, r.health_status
          FROM reports r
          LEFT JOIN diagnosis_sessions d ON r.ref_id = d.id
          WHERE 1=1",
@@ -791,6 +878,8 @@ pub fn list_reports(conn: &Connection, keyword: Option<&str>) -> Result<Vec<Repo
                 summary: row.get(3)?,
                 created_at: row.get(4)?,
                 scenario_id: row.get(5)?,
+                risk_level: row.get(6)?,
+                health_status: row.get(7)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -798,7 +887,7 @@ pub fn list_reports(conn: &Connection, keyword: Option<&str>) -> Result<Vec<Repo
 }
 
 pub fn get_report(conn: &Connection, id: &str) -> Result<Option<ReportDetail>> {
-    let mut stmt = conn.prepare("SELECT id,type,ref_id,title,summary,markdown,created_at FROM reports WHERE id = ?1")?;
+    let mut stmt = conn.prepare("SELECT id,type,ref_id,title,summary,markdown,created_at,risk_level,health_status FROM reports WHERE id = ?1")?;
     let mut rows = stmt.query(params![id])?;
     if let Some(row) = rows.next()? {
         let ref_id: String = row.get(2)?;
@@ -811,6 +900,8 @@ pub fn get_report(conn: &Connection, id: &str) -> Result<Option<ReportDetail>> {
             summary: row.get(4)?,
             markdown: row.get(5)?,
             created_at: row.get(6)?,
+            risk_level: row.get(7)?,
+            health_status: row.get(8)?,
             scenario_id: session.as_ref().map(|d| d.scenario_id.clone()),
             evidence_json: session.and_then(|d| d.evidence_json),
         }));
@@ -820,5 +911,50 @@ pub fn get_report(conn: &Connection, id: &str) -> Result<Option<ReportDetail>> {
 
 pub fn delete_report(conn: &Connection, id: &str) -> Result<()> {
     conn.execute("DELETE FROM reports WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+pub fn list_custom_scenarios(conn: &Connection) -> Result<Vec<CustomScenario>> {
+    let mut stmt = conn.prepare(
+        "SELECT id,name,description,category,plan_markdown,created_at,updated_at FROM custom_scenarios ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(CustomScenario {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                category: row.get(3)?,
+                plan_markdown: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn create_custom_scenario(conn: &Connection, input: &CustomScenarioInput) -> Result<CustomScenario> {
+    let id = format!("tpl_{}", Uuid::new_v4().simple());
+    let now = now_iso();
+    let desc = input.description.as_deref().unwrap_or("");
+    conn.execute(
+        "INSERT INTO custom_scenarios (id,name,description,category,plan_markdown,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![id, input.name, desc, input.category, input.plan_markdown, now, now],
+    )?;
+    Ok(CustomScenario {
+        id,
+        name: input.name.clone(),
+        description: desc.to_string(),
+        category: input.category.clone(),
+        plan_markdown: input.plan_markdown.clone(),
+        created_at: now.clone(),
+        updated_at: now,
+    })
+}
+
+pub fn delete_custom_scenario(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM custom_scenarios WHERE id = ?1", params![id])?;
     Ok(())
 }

@@ -80,14 +80,8 @@ pub fn discover_resources(
     server: &Server,
     timeout_sec: u64,
 ) -> Result<Vec<DiscoveredResource>, String> {
-    let out = ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        DISCOVER_SCRIPT,
-        timeout_sec.max(15),
-    )?;
+    let target = ssh::SshTarget::from(server);
+    let out = ssh::ssh_exec_target(&target, DISCOVER_SCRIPT, timeout_sec.max(15))?;
 
     let mut items = Vec::new();
     let mut in_block = false;
@@ -223,19 +217,17 @@ fn default_port(typ: &str) -> i64 {
     }
 }
 
+fn exec_on_server(server: &Server, cmd: &str, timeout_sec: u64) -> Result<String, String> {
+    let target = ssh::SshTarget::from(server);
+    ssh::ssh_exec_target(&target, cmd, timeout_sec)
+}
+
 fn probe_port_on_server(server: &Server, port: u16, timeout_sec: u64) -> Result<ResourceProbeResult, String> {
     let cmd = format!(
         "if ss -tln 2>/dev/null | grep -q ':{} '; then echo OK; elif timeout 2 bash -c 'echo >/dev/tcp/127.0.0.1/{}' 2>/dev/null; then echo OK; else echo FAIL; fi",
         port, port
     );
-    let out = ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        &cmd,
-        timeout_sec,
-    )?;
+    let out = exec_on_server(server, &cmd, timeout_sec)?;
     if out.contains("OK") {
         Ok(ResourceProbeResult {
             ok: true,
@@ -258,17 +250,10 @@ fn redis_version(server: &Server, port: u16, password: &str, timeout_sec: u64) -
         "redis-cli -p {}{} INFO server 2>/dev/null | grep '^redis_version:' | cut -d: -f2 | tr -d '\\r'",
         port, auth
     );
-    ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        &cmd,
-        timeout_sec,
-    )
-    .ok()
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty())
+    exec_on_server(server, &cmd, timeout_sec)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn mysql_version(server: &Server, port: u16, user: &str, password: &str, timeout_sec: u64) -> Option<String> {
@@ -279,14 +264,7 @@ fn mysql_version(server: &Server, port: u16, user: &str, password: &str, timeout
             user.replace('\'', "'\\''"),
             password.replace('\'', "'\\''")
         );
-        if let Ok(v) = ssh::ssh_exec(
-            &server.host,
-            server.port as u16,
-            &server.username,
-            &server.password,
-            &cmd,
-            timeout_sec,
-        ) {
+        if let Ok(v) = exec_on_server(server, &cmd, timeout_sec) {
             let v = v.trim().to_string();
             if !v.is_empty() {
                 return Some(v);
@@ -294,16 +272,9 @@ fn mysql_version(server: &Server, port: u16, user: &str, password: &str, timeout
         }
     }
     let cmd = "mysql --version 2>/dev/null | head -1 | sed 's/^mysql  *//;s/ .*//'; mysqld --version 2>/dev/null | awk '{print $3}' | tr -d ','";
-    ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        cmd,
-        timeout_sec,
-    )
-    .ok()
-    .and_then(|s| s.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()))
+    exec_on_server(server, cmd, timeout_sec)
+        .ok()
+        .and_then(|s| s.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()))
 }
 
 fn probe_redis(server: &Server, port: u16, input: &ResourceInput, timeout_sec: u64) -> Result<ResourceProbeResult, String> {
@@ -318,14 +289,7 @@ fn probe_redis(server: &Server, port: u16, input: &ResourceInput, timeout_sec: u
         "redis-cli -h 127.0.0.1 -p {}{} ping 2>/dev/null || redis-cli -h 127.0.0.1 -p {} ping 2>/dev/null",
         port, auth, port
     );
-    let out = ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        &cmd,
-        timeout_sec,
-    )?;
+    let out = exec_on_server(server, &cmd, timeout_sec)?;
     let version = redis_version(server, port, password, timeout_sec);
     if out.to_uppercase().contains("PONG") {
         Ok(ResourceProbeResult {
@@ -353,14 +317,7 @@ fn probe_mysql(server: &Server, port: u16, input: &ResourceInput, timeout_sec: u
             "mysqladmin -h127.0.0.1 -P{} -u{} ping 2>/dev/null || echo 'need-password'",
             port, user
         );
-        let out = ssh::ssh_exec(
-            &server.host,
-            server.port as u16,
-            &server.username,
-            &server.password,
-            &cmd,
-            timeout_sec,
-        )?;
+        let out = exec_on_server(server, &cmd, timeout_sec)?;
         if out.contains("alive") {
             return Ok(ResourceProbeResult {
                 ok: true,
@@ -391,14 +348,7 @@ fn probe_mysql(server: &Server, port: u16, input: &ResourceInput, timeout_sec: u
         user.replace('\'', "'\\''"),
         password.replace('\'', "'\\''")
     );
-    let out = ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        &cmd,
-        timeout_sec,
-    )?;
+    let out = exec_on_server(server, &cmd, timeout_sec)?;
     if out.trim() == "1" {
         Ok(ResourceProbeResult {
             ok: true,
@@ -421,14 +371,7 @@ fn probe_nginx(server: &Server, port: u16, timeout_sec: u64) -> Result<ResourceP
         "curl -s -o /dev/null -w '%{{http_code}}' --connect-timeout 3 http://127.0.0.1:{}/ 2>/dev/null || echo FAIL",
         port
     );
-    let out = ssh::ssh_exec(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        &cmd,
-        timeout_sec,
-    )?;
+    let out = exec_on_server(server, &cmd, timeout_sec)?;
     let code = out.trim();
     if code.chars().all(|c| c.is_ascii_digit()) && code != "000" {
         Ok(ResourceProbeResult {

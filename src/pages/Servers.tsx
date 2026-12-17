@@ -5,7 +5,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Drawer, DrawerFooter } from '../components/ui/Drawer';
 import { EmptyState, FormGrid, FormSection } from '../components/ui/FormPanel';
-import { Field, Input, ReadOnlyValue, SegmentSelect } from '../components/ui/Input';
+import { Field, Input, ReadOnlyValue, SegmentSelect, Textarea } from '../components/ui/Input';
 import type { Server, ServerInput } from '../types';
 
 const ENV_OPTIONS = [
@@ -14,12 +14,27 @@ const ENV_OPTIONS = [
   { value: 'prod', label: 'PROD' },
 ] as const;
 
+const AUTH_OPTIONS = [
+  { value: 'password', label: '密码' },
+  { value: 'key', label: 'SSH 私钥' },
+] as const;
+
 const emptyForm = (): ServerInput => ({
   name: '',
   host: '',
   port: 22,
   username: 'root',
   password: '',
+  auth_type: 'password',
+  private_key: '',
+  passphrase: '',
+  bastion_host: '',
+  bastion_port: 22,
+  bastion_username: '',
+  bastion_password: '',
+  bastion_auth_type: 'password',
+  bastion_private_key: '',
+  bastion_passphrase: '',
   env: 'prod',
   tags: '',
   remark: '',
@@ -91,23 +106,117 @@ function ServerFormFields({
             />
           </Field>
         </FormGrid>
-        <Field label="密码">
-          <div className="flex gap-2">
-            <Input
-              className="flex-1"
-              type={showPwd ? 'text' : 'password'}
-              placeholder="SSH 密码"
-              value={form.password}
-              onChange={(e) => { onConnectionChange(); setForm({ ...form, password: e.target.value }); }}
-            />
-            <Button size="sm" variant="ghost" onClick={() => setShowPwd(!showPwd)}>
-              {showPwd ? '隐藏' : '显示'}
-            </Button>
-          </div>
+        <Field label="认证方式">
+          <SegmentSelect
+            value={(form.auth_type || 'password') as 'password' | 'key'}
+            onChange={(auth_type) => { onConnectionChange(); setForm({ ...form, auth_type }); }}
+            options={[...AUTH_OPTIONS]}
+          />
         </Field>
+        {(form.auth_type || 'password') === 'password' ? (
+          <Field label="密码">
+            <div className="flex gap-2">
+              <Input
+                className="flex-1"
+                type={showPwd ? 'text' : 'password'}
+                placeholder="SSH 密码"
+                value={form.password}
+                onChange={(e) => { onConnectionChange(); setForm({ ...form, password: e.target.value }); }}
+              />
+              <Button size="sm" variant="ghost" onClick={() => setShowPwd(!showPwd)}>
+                {showPwd ? '隐藏' : '显示'}
+              </Button>
+            </div>
+          </Field>
+        ) : (
+          <>
+            <Field label="私钥路径或内容">
+              <Textarea
+                rows={3}
+                className="font-mono text-xs"
+                placeholder="~/.ssh/id_rsa 或 -----BEGIN OPENSSH PRIVATE KEY-----"
+                value={form.private_key || ''}
+                onChange={(e) => { onConnectionChange(); setForm({ ...form, private_key: e.target.value }); }}
+              />
+            </Field>
+            <Field label="私钥密码（Passphrase）">
+              <Input
+                type={showPwd ? 'text' : 'password'}
+                placeholder="无密码可留空"
+                value={form.passphrase || ''}
+                onChange={(e) => { onConnectionChange(); setForm({ ...form, passphrase: e.target.value }); }}
+              />
+            </Field>
+          </>
+        )}
         <Button variant="secondary" className="w-full" disabled={probing} onClick={onProbe}>
           {probing ? '正在连接…' : '测试连接并识别系统'}
         </Button>
+      </FormSection>
+
+      <FormSection title="跳板机（可选）">
+        <Field label="跳板机 IP / 主机">
+          <Input
+            placeholder="留空表示直连目标机，如 10.0.0.1"
+            value={form.bastion_host || ''}
+            onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_host: e.target.value }); }}
+          />
+        </Field>
+        {!!form.bastion_host?.trim() && (
+          <>
+            <FormGrid>
+              <Field label="跳板机端口">
+                <Input
+                  type="number"
+                  value={form.bastion_port || 22}
+                  onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_port: Number(e.target.value) }); }}
+                />
+              </Field>
+              <Field label="跳板机用户名">
+                <Input
+                  value={form.bastion_username || ''}
+                  onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_username: e.target.value }); }}
+                />
+              </Field>
+            </FormGrid>
+            <Field label="跳板机认证">
+              <SegmentSelect
+                value={(form.bastion_auth_type || 'password') as 'password' | 'key'}
+                onChange={(bastion_auth_type) => { onConnectionChange(); setForm({ ...form, bastion_auth_type }); }}
+                options={[...AUTH_OPTIONS]}
+              />
+            </Field>
+            {(form.bastion_auth_type || 'password') === 'password' ? (
+              <Field label="跳板机密码">
+                <Input
+                  type={showPwd ? 'text' : 'password'}
+                  value={form.bastion_password || ''}
+                  onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_password: e.target.value }); }}
+                />
+              </Field>
+            ) : (
+              <>
+                <Field label="跳板机私钥">
+                  <Textarea
+                    rows={2}
+                    className="font-mono text-xs"
+                    placeholder="~/.ssh/id_rsa 或私钥全文"
+                    value={form.bastion_private_key || ''}
+                    onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_private_key: e.target.value }); }}
+                  />
+                </Field>
+                <Field label="跳板机私钥密码">
+                  <Input
+                    type={showPwd ? 'text' : 'password'}
+                    placeholder="可选"
+                    value={form.bastion_passphrase || ''}
+                    onChange={(e) => { onConnectionChange(); setForm({ ...form, bastion_passphrase: e.target.value }); }}
+                  />
+                </Field>
+              </>
+            )}
+          </>
+        )}
       </FormSection>
 
       <FormSection title="备注">
@@ -154,6 +263,16 @@ export function ServersPage() {
       port: s.port,
       username: s.username,
       password: s.password,
+      auth_type: s.auth_type || 'password',
+      private_key: s.private_key || '',
+      passphrase: s.passphrase || '',
+      bastion_host: s.bastion_host || '',
+      bastion_port: s.bastion_port || 22,
+      bastion_username: s.bastion_username || '',
+      bastion_password: s.bastion_password || '',
+      bastion_auth_type: s.bastion_auth_type || 'password',
+      bastion_private_key: s.bastion_private_key || '',
+      bastion_passphrase: s.bastion_passphrase || '',
       env: s.env,
       tags: s.tags || '',
       remark: s.remark || '',
@@ -295,7 +414,7 @@ export function ServersPage() {
               submitLabel={editingId ? '保存修改' : '创建服务器'}
               onSubmit={submit}
               onCancel={closeDrawer}
-              hint="密码本地明文存储，仅用于测试/演示环境"
+              hint="凭据已使用 AES-256-GCM 本地加密存储"
             />
           </>
         }

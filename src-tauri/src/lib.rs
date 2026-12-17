@@ -1,5 +1,6 @@
 mod collect_guard;
 mod commands;
+mod crypto;
 mod db;
 mod diagnosis_runner;
 mod discovery;
@@ -24,12 +25,14 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .expect("failed to resolve app data dir");
+            crypto::init_master_key(&app_data).expect("failed to init master key");
             let db_path = db::db_path(&app_data);
             log::info!("database: {:?}", db_path);
             let conn = db::init_db(&db_path).expect("failed to init db");
             app.manage(Arc::new(AppState {
                 db: std::sync::Mutex::new(conn),
                 diagnosis_progress: std::sync::Mutex::new(std::collections::HashMap::new()),
+                cancelled_diagnoses: std::sync::Mutex::new(std::collections::HashSet::new()),
             }));
             Ok(())
         })
@@ -56,9 +59,13 @@ pub fn run() {
             commands::list_recent_diagnosis,
             commands::list_scenarios_cmd,
             commands::get_scenario_plan_cmd,
+            commands::list_custom_scenarios,
+            commands::save_custom_scenario,
+            commands::delete_custom_scenario,
             commands::collect_diagnosis_evidence,
             commands::analyze_diagnosis,
             commands::start_diagnosis,
+            commands::cancel_diagnosis,
             commands::get_diagnosis_status,
             commands::get_diagnosis_result,
             commands::diagnosis_chat_cmd,

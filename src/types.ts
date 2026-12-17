@@ -17,6 +17,16 @@ export interface Server {
   port: number;
   username: string;
   password: string;
+  auth_type: 'password' | 'key' | string;
+  private_key?: string;
+  passphrase?: string;
+  bastion_host?: string;
+  bastion_port?: number;
+  bastion_username?: string;
+  bastion_password?: string;
+  bastion_auth_type?: 'password' | 'key' | string;
+  bastion_private_key?: string;
+  bastion_passphrase?: string;
   env: string;
   os_type?: string;
   tags?: string;
@@ -34,6 +44,16 @@ export interface ServerInput {
   port: number;
   username: string;
   password: string;
+  auth_type?: 'password' | 'key' | string;
+  private_key?: string;
+  passphrase?: string;
+  bastion_host?: string;
+  bastion_port?: number;
+  bastion_username?: string;
+  bastion_password?: string;
+  bastion_auth_type?: 'password' | 'key' | string;
+  bastion_private_key?: string;
+  bastion_passphrase?: string;
   env: string;
   os_type?: string;
   tags?: string;
@@ -198,6 +218,8 @@ export interface ReportSummary {
   title: string;
   summary?: string;
   scenario_id?: string;
+  risk_level?: 'high' | 'medium' | 'low' | string;
+  health_status?: 'healthy' | 'subhealthy' | 'abnormal' | string;
   created_at: string;
 }
 
@@ -208,9 +230,28 @@ export interface ReportDetail {
   title: string;
   summary?: string;
   scenario_id?: string;
+  risk_level?: 'high' | 'medium' | 'low' | string;
+  health_status?: 'healthy' | 'subhealthy' | 'abnormal' | string;
   markdown: string;
   evidence_json?: string;
   created_at: string;
+}
+
+export interface CustomScenario {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  plan_markdown: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomScenarioInput {
+  name: string;
+  description?: string;
+  category: string;
+  plan_markdown: string;
 }
 
 export type TabId = 'dashboard' | 'servers' | 'resources' | 'diagnosis' | 'fault_analysis' | 'inspection' | 'reports' | 'settings';

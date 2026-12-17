@@ -93,13 +93,8 @@ pub fn test_server_connection(state: State<'_, Arc<AppState>>, id: String) -> Re
         let settings = db::get_settings(&conn).map_err(|e| e.to_string())?;
         (server, settings)
     };
-    match ssh::ssh_test_with_os(
-        &server.host,
-        server.port as u16,
-        &server.username,
-        &server.password,
-        settings.ssh_connect_timeout_sec,
-    ) {
+    let target = ssh::SshTarget::from(&server);
+    match ssh::ssh_test_target_with_os(&target, settings.ssh_connect_timeout_sec) {
         Ok((msg, os)) => {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
             db::update_server_probe(&conn, &id, true, &msg, Some(&os)).ok();
@@ -126,13 +121,8 @@ pub fn probe_server_credentials(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::get_settings(&conn).map_err(|e| e.to_string())?
     };
-    match ssh::ssh_test_with_os(
-        &input.host,
-        input.port as u16,
-        &input.username,
-        &input.password,
-        settings.ssh_connect_timeout_sec,
-    ) {
+    let target = ssh::SshTarget::from(&input);
+    match ssh::ssh_test_target_with_os(&target, settings.ssh_connect_timeout_sec) {
         Ok((msg, os)) => Ok(ProbeResult {
             ok: true,
             message: msg,
@@ -268,6 +258,31 @@ pub fn get_scenario_plan_cmd(scenario_id: String) -> Result<ScenarioPlanResponse
     get_scenario_plan(&scenario_id)
 }
 
+#[tauri::command]
+pub fn list_custom_scenarios(state: State<'_, Arc<AppState>>) -> Result<Vec<CustomScenario>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::list_custom_scenarios(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_custom_scenario(
+    state: State<'_, Arc<AppState>>,
+    input: CustomScenarioInput,
+) -> Result<CustomScenario, String> {
+    if input.name.trim().is_empty() {
+        return Err("模板名称不能为空".to_string());
+    }
+    parse_plan_markdown(&input.plan_markdown)?;
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::create_custom_scenario(&conn, &input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_custom_scenario(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    db::delete_custom_scenario(&conn, &id).map_err(|e| e.to_string())
+}
+
 #[derive(serde::Deserialize)]
 pub struct CollectEvidenceParams {
     pub server_id: String,
@@ -279,6 +294,7 @@ pub struct CollectEvidenceParams {
 
 #[tauri::command]
 pub fn collect_diagnosis_evidence(
+    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     params: CollectEvidenceParams,
 ) -> Result<StartDiagnosisResponse, String> {
@@ -306,6 +322,7 @@ pub fn collect_diagnosis_evidence(
     }
     state.set_status(&diagnosis_id, "pending", Some(vec![]));
     run_collect_evidence_async(
+        Some(app),
         state.inner().clone(),
         diagnosis_id.clone(),
         params.server_id,
@@ -319,6 +336,7 @@ pub fn collect_diagnosis_evidence(
 
 #[tauri::command]
 pub fn analyze_diagnosis(
+    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     diagnosis_id: String,
 ) -> Result<OkMessage, String> {
@@ -331,7 +349,7 @@ pub fn analyze_diagnosis(
             return Err("请先完成证据采集".to_string());
         }
     }
-    run_analyze_diagnosis_async(state.inner().clone(), diagnosis_id.clone());
+    run_analyze_diagnosis_async(Some(app), state.inner().clone(), diagnosis_id.clone());
     Ok(OkMessage {
         ok: true,
         message: "AI 分析已开始".to_string(),
@@ -349,10 +367,12 @@ pub struct StartDiagnosisParams {
 
 #[tauri::command]
 pub fn start_diagnosis(
+    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     params: StartDiagnosisParams,
 ) -> Result<StartDiagnosisResponse, String> {
     collect_diagnosis_evidence(
+        app,
         state,
         CollectEvidenceParams {
             server_id: params.server_id,
@@ -362,6 +382,27 @@ pub fn start_diagnosis(
             plan_markdown: params.plan_markdown,
         },
     )
+}
+
+#[tauri::command]
+pub fn cancel_diagnosis(
+    state: State<'_, Arc<AppState>>,
+    diagnosis_id: String,
+) -> Result<(), String> {
+    state.mark_cancelled(&diagnosis_id);
+    state.set_status(&diagnosis_id, "cancelled", None);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let _ = db::update_diagnosis_session(
+        &conn,
+        &diagnosis_id,
+        "cancelled",
+        None,
+        None,
+        None,
+        Some("用户已取消诊断"),
+        true,
+    );
+    Ok(())
 }
 
 #[tauri::command]
@@ -395,7 +436,7 @@ pub fn get_diagnosis_result(
 }
 
 #[tauri::command]
-pub fn diagnosis_chat_cmd(
+pub async fn diagnosis_chat_cmd(
     state: State<'_, Arc<AppState>>,
     diagnosis_id: String,
     message: String,
@@ -404,8 +445,7 @@ pub fn diagnosis_chat_cmd(
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::get_settings(&conn).map_err(|e| e.to_string())?
     };
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let reply = diagnosis_chat(&conn, &settings, &diagnosis_id, &message)?;
+    let reply = diagnosis_chat(state.inner(), &settings, &diagnosis_id, &message).await?;
     Ok(ChatResponse { reply })
 }
 
@@ -453,6 +493,21 @@ fn validate_server(input: &ServerInput) -> Result<(), String> {
     }
     if input.port < 1 || input.port > 65535 {
         return Err("端口无效".to_string());
+    }
+    if input.auth_type.as_deref() == Some("key")
+        && input.private_key.as_deref().map(str::trim).unwrap_or("").is_empty()
+    {
+        return Err("私钥认证模式下，私钥不能为空".to_string());
+    }
+    if let Some(bh) = input.bastion_host.as_deref().filter(|s| !s.trim().is_empty()) {
+        let _ = bh;
+        if input.bastion_username.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            return Err("配置跳板机时，跳板机用户名不能为空".to_string());
+        }
+        let bp = input.bastion_port.unwrap_or(22);
+        if bp < 1 || bp > 65535 {
+            return Err("跳板机端口无效".to_string());
+        }
     }
     if !["sit", "uat", "prod"].contains(&input.env.as_str()) {
         return Err("环境必须是 sit/uat/prod".to_string());

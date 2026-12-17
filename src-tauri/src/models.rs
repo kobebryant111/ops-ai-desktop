@@ -37,6 +37,16 @@ pub struct Server {
     pub port: i64,
     pub username: String,
     pub password: String,
+    pub auth_type: String,
+    pub private_key: Option<String>,
+    pub passphrase: Option<String>,
+    pub bastion_host: Option<String>,
+    pub bastion_port: Option<i64>,
+    pub bastion_username: Option<String>,
+    pub bastion_password: Option<String>,
+    pub bastion_auth_type: Option<String>,
+    pub bastion_private_key: Option<String>,
+    pub bastion_passphrase: Option<String>,
     pub env: String,
     pub os_type: Option<String>,
     pub tags: Option<String>,
@@ -55,6 +65,16 @@ pub struct ServerInput {
     pub port: i64,
     pub username: String,
     pub password: String,
+    pub auth_type: Option<String>,
+    pub private_key: Option<String>,
+    pub passphrase: Option<String>,
+    pub bastion_host: Option<String>,
+    pub bastion_port: Option<i64>,
+    pub bastion_username: Option<String>,
+    pub bastion_password: Option<String>,
+    pub bastion_auth_type: Option<String>,
+    pub bastion_private_key: Option<String>,
+    pub bastion_passphrase: Option<String>,
     pub env: String,
     pub os_type: Option<String>,
     pub tags: Option<String>,
@@ -225,6 +245,8 @@ pub struct ReportSummary {
     pub title: String,
     pub summary: Option<String>,
     pub scenario_id: Option<String>,
+    pub risk_level: Option<String>,
+    pub health_status: Option<String>,
     pub created_at: String,
 }
 
@@ -236,9 +258,30 @@ pub struct ReportDetail {
     pub title: String,
     pub summary: Option<String>,
     pub scenario_id: Option<String>,
+    pub risk_level: Option<String>,
+    pub health_status: Option<String>,
     pub markdown: String,
     pub evidence_json: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomScenario {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub plan_markdown: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomScenarioInput {
+    pub name: String,
+    pub description: Option<String>,
+    pub category: String,
+    pub plan_markdown: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

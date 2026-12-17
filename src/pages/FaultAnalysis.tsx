@@ -10,18 +10,21 @@ import { Card, PageHeader } from '../components/ui/Card';
 import { Field, Input, SegmentSelect, Select } from '../components/ui/Input';
 import { Modal } from '../components/ui/Modal';
 import { getReportMarkdown, waitForStatus } from '../utils/diagnosisWorkflow';
-import type { DiagnosisResult, NavContext, Resource, Scenario, Server } from '../types';
+import type { CustomScenario, DiagnosisResult, NavContext, Resource, Scenario, Server } from '../types';
 
 interface Props {
   nav: NavContext;
 }
 
-type DiagnosisCategory = 'server' | 'java';
+type DiagnosisCategory = 'server' | 'java' | 'mysql' | 'redis' | 'nginx';
 type Phase = 'idle' | 'collecting' | 'analyzing' | 'done' | 'failed';
 
 const CATEGORY_META: Record<DiagnosisCategory, { label: string; hint: string }> = {
   server: { label: '服务器故障', hint: 'CPU / 内存 / 磁盘 / 负载 / 网络' },
-  java: { label: 'Java 应用故障', hint: 'JVM / GC / 线程 / 日志 / OOM' },
+  java: { label: 'Java 故障', hint: 'JVM / GC / 线程 / 日志 / OOM' },
+  mysql: { label: 'MySQL', hint: '慢查询 / 锁等待 / 连接数' },
+  redis: { label: 'Redis', hint: '内存碎片 / 慢日志 / 阻塞' },
+  nginx: { label: 'Nginx', hint: 'Worker / 连接 / 5xx 日志' },
 };
 
 function statusLabel(status: string, phase: Phase) {
@@ -43,6 +46,7 @@ export function FaultAnalysisPage({ nav }: Props) {
   const [servers, setServers] = useState<Server[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
+  const [customScenarios, setCustomScenarios] = useState<CustomScenario[]>([]);
   const [category, setCategory] = useState<DiagnosisCategory>('server');
   const [serverId, setServerId] = useState(nav.serverId || '');
   const [resourceId, setResourceId] = useState(nav.resourceId || '');
@@ -63,22 +67,35 @@ export function FaultAnalysisPage({ nav }: Props) {
   const [msg, setMsg] = useState('');
   const [msgOk, setMsgOk] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [activeDiagnosisId, setActiveDiagnosisId] = useState('');
+  const [streamingMarkdown, setStreamingMarkdown] = useState('');
 
-  const javaResources = useMemo(() => resources.filter((r) => r.type === 'java'), [resources]);
+  const typedResources = useMemo(
+    () => (category === 'server' ? [] : resources.filter((r) => r.type === category)),
+    [resources, category],
+  );
   const reportMarkdown = useMemo(() => getReportMarkdown(result), [result]);
   const activeScenario = scenarios.find((s) => s.id === scenarioId);
   const selectedServer = servers.find((s) => s.id === serverId);
   const selectedResource = resources.find((r) => r.id === resourceId);
 
-  const scenarioCards = useMemo(
-    () => scenarios.map((s) => ({
+  const scenarioCards = useMemo(() => {
+    const builtIn = scenarios.map((s) => ({
       id: s.id,
       title: s.name,
       description: s.description,
       meta: s.id === scenarioId ? `${stepCount} 项采集` : undefined,
-    })),
-    [scenarios, scenarioId, stepCount],
-  );
+    }));
+    const custom = customScenarios
+      .filter((c) => c.category === category)
+      .map((c) => ({
+        id: c.id,
+        title: `★ ${c.name}`,
+        description: c.description || '自定义保存的采集模板',
+        meta: c.id === scenarioId ? `${stepCount} 项采集` : '自定义模板',
+      }));
+    return [...builtIn, ...custom];
+  }, [scenarios, customScenarios, category, scenarioId, stepCount]);
 
   const flash = (text: string, ok: boolean) => {
     setMsg(text);
@@ -106,16 +123,21 @@ export function FaultAnalysisPage({ nav }: Props) {
   }, [serverId]);
 
   useEffect(() => {
-    if (category === 'java' && resourceId && !javaResources.some((r) => r.id === resourceId)) {
-      setResourceId(javaResources[0]?.id || '');
+    if (category !== 'server' && resourceId && !typedResources.some((r) => r.id === resourceId)) {
+      setResourceId(typedResources[0]?.id || '');
     }
     if (category === 'server') setResourceId('');
-  }, [category, javaResources, resourceId]);
+  }, [category, typedResources, resourceId]);
 
   const loadScenarios = useCallback(async () => {
-    const list = await api.listScenarios(category);
+    const [list, customList] = await Promise.all([
+      api.listScenarios(category),
+      api.listCustomScenarios(),
+    ]);
     setScenarios(list);
-    if (list.length && !list.find((s) => s.id === scenarioId)) {
+    setCustomScenarios(customList);
+    const allIds = [...list.map((s) => s.id), ...customList.map((c) => c.id)];
+    if (list.length && !allIds.includes(scenarioId)) {
       setScenarioId(list[0].id);
     }
   }, [category, scenarioId]);
@@ -125,12 +147,20 @@ export function FaultAnalysisPage({ nav }: Props) {
   }, [loadScenarios]);
 
   const loadPlan = useCallback(async (id: string) => {
+    const custom = customScenarios.find((c) => c.id === id);
+    if (custom) {
+      setPlanMarkdown(custom.plan_markdown);
+      setStepCount((custom.plan_markdown.match(/^### /gm) || []).length || 1);
+      setPlanDirty(true);
+      setPlanEditing(false);
+      return;
+    }
     const plan = await api.getScenarioPlan(id);
     setPlanMarkdown(plan.markdown);
     setStepCount(plan.steps.length);
     setPlanDirty(false);
     setPlanEditing(false);
-  }, []);
+  }, [customScenarios]);
 
   useEffect(() => {
     if (scenarioId) loadPlan(scenarioId).catch(console.error);
@@ -173,8 +203,8 @@ export function FaultAnalysisPage({ nav }: Props) {
       flash('请选择服务器', false);
       return;
     }
-    if (category === 'java' && !resourceId) {
-      flash('请选择 Java 应用', false);
+    if (category !== 'server' && !resourceId) {
+      flash(`请选择 ${CATEGORY_META[category].label} 资源`, false);
       return;
     }
 
@@ -192,24 +222,29 @@ export function FaultAnalysisPage({ nav }: Props) {
         return;
       }
 
+      const isCustomTpl = scenarioId.startsWith('tpl_');
       const { diagnosis_id } = await api.collectDiagnosisEvidence({
         server_id: serverId,
-        resource_id: category === 'java' ? resourceId : undefined,
-        scenario_id: scenarioId,
+        resource_id: category !== 'server' ? resourceId : undefined,
+        scenario_id: isCustomTpl ? 'custom' : scenarioId,
         user_note: userNote || undefined,
-        plan_markdown: planDirty ? planMarkdown : undefined,
+        plan_markdown: (planDirty || isCustomTpl) ? planMarkdown : undefined,
       });
       currentId = diagnosis_id;
+      setActiveDiagnosisId(diagnosis_id);
       setStatus('pending');
 
       await waitForStatus(diagnosis_id, ['evidence_ready'], onStatusTick);
 
       setPhase('analyzing');
+      setStreamingMarkdown('');
       flash('证据采集完成，正在 AI 分析…', true);
       await api.analyzeDiagnosis(diagnosis_id);
       setStatus('analyzing');
 
-      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick);
+      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick, (text) => {
+        setStreamingMarkdown(text);
+      });
 
       const res = await api.getDiagnosisResult(diagnosis_id);
       const markdown = getReportMarkdown(res);
@@ -230,7 +265,14 @@ export function FaultAnalysisPage({ nav }: Props) {
       }
     } finally {
       setBusy(false);
+      setActiveDiagnosisId('');
+      setStreamingMarkdown('');
     }
+  };
+
+  const cancelCurrent = async () => {
+    if (!activeDiagnosisId) return;
+    await api.cancelDiagnosis(activeDiagnosisId).catch(console.error);
   };
 
   const saveReport = async () => {
@@ -246,12 +288,30 @@ export function FaultAnalysisPage({ nav }: Props) {
     setChatInput('');
   };
 
+  const saveAsTemplate = async () => {
+    const name = window.prompt('请输入自定义场景模板名称：');
+    if (!name?.trim()) return;
+    try {
+      const created = await api.saveCustomScenario({
+        name: name.trim(),
+        description: `基于「${activeScenario?.name || '自定义'}」保存`,
+        category,
+        plan_markdown: planMarkdown,
+      });
+      await loadScenarios();
+      setScenarioId(created.id);
+      flash(`已保存模板「${created.name}」`, true);
+    } catch (e) {
+      flash(String(e), false);
+    }
+  };
+
   const busyLabel =
     phase === 'analyzing' || status === 'analyzing' ? 'AI 分析中…' :
     phase === 'collecting' ? '采集证据中…' :
     reportMarkdown ? '重新分析' : '开始 AI 故障分析';
 
-  const canStart = !busy && !!serverId && (category !== 'java' || !!resourceId);
+  const canStart = !busy && !!serverId && (category === 'server' || !!resourceId);
 
   return (
     <div className="max-w-[1200px] mx-auto space-y-6 pb-10">
@@ -270,10 +330,23 @@ export function FaultAnalysisPage({ nav }: Props) {
         <div className="rounded-xl border border-accent/30 bg-accent/5 px-4 py-3 flex items-center gap-3">
           <span className="inline-block w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" />
           <span className="text-sm">{statusLabel(status, phase)}</span>
-          {steps.length > 0 && (
+          {busy && streamingMarkdown && (
+        <Card title="AI 故障分析中（实时输出）">
+          <div className="max-h-[360px] overflow-y-auto pr-2">
+            <MarkdownView content={streamingMarkdown} />
+          </div>
+        </Card>
+      )}
+
+      {steps.length > 0 && (
             <span className="text-xs text-text-muted ml-auto">
               {steps.filter((s) => s.status === 'success').length}/{steps.length} 步
             </span>
+          )}
+          {activeDiagnosisId && (
+            <Button size="sm" variant="ghost" onClick={cancelCurrent} className={steps.length > 0 ? '' : 'ml-auto'}>
+              停止
+            </Button>
           )}
         </div>
       )}
@@ -298,7 +371,7 @@ export function FaultAnalysisPage({ nav }: Props) {
               }))}
             />
           </Field>
-          <div className={`grid gap-3 ${category === 'java' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+          <div className={`grid gap-3 ${category !== 'server' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
             <Field label="服务器">
               <Select
                 value={serverId}
@@ -311,15 +384,15 @@ export function FaultAnalysisPage({ nav }: Props) {
                 ))}
               </Select>
             </Field>
-            {category === 'java' && (
-              <Field label="Java 应用">
+            {category !== 'server' && (
+              <Field label={`${category.toUpperCase()} 资源`}>
                 <Select
                   value={resourceId}
                   disabled={busy}
                   onChange={(e) => { setResourceId(e.target.value); resetSession(); }}
                 >
                   <option value="">请选择</option>
-                  {javaResources.map((r) => (
+                  {typedResources.map((r) => (
                     <option key={r.id} value={r.id}>{r.name}{r.port ? ` :${r.port}` : ''}</option>
                   ))}
                 </Select>
@@ -359,6 +432,27 @@ export function FaultAnalysisPage({ nav }: Props) {
           <button type="button" className="text-accent hover:underline disabled:opacity-50" disabled={busy || !scenarioId} onClick={() => setPlanModalOpen(true)}>
             查看采集计划
           </button>
+          {' · '}
+          <button type="button" className="text-accent hover:underline disabled:opacity-50" disabled={busy || !planMarkdown} onClick={saveAsTemplate}>
+            另存为模板
+          </button>
+          {scenarioId.startsWith('tpl_') && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="text-danger hover:underline disabled:opacity-50"
+                disabled={busy}
+                onClick={async () => {
+                  if (!confirm('确定删除该自定义模板？')) return;
+                  await api.deleteCustomScenario(scenarioId);
+                  await loadScenarios();
+                }}
+              >
+                删除模板
+              </button>
+            </>
+          )}
         </p>
       </section>
 

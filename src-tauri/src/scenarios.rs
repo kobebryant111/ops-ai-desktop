@@ -25,6 +25,18 @@ pub fn list_scenarios(category: Option<&str>) -> Vec<Scenario> {
             .into_iter()
             .filter(|s| s.category == "java" || s.id == "custom")
             .collect(),
+        Some("mysql") => all
+            .into_iter()
+            .filter(|s| s.category == "mysql" || s.id == "custom")
+            .collect(),
+        Some("redis") => all
+            .into_iter()
+            .filter(|s| s.category == "redis" || s.id == "custom")
+            .collect(),
+        Some("nginx") => all
+            .into_iter()
+            .filter(|s| s.category == "nginx" || s.id == "custom")
+            .collect(),
         Some(t) if !t.is_empty() => all
             .into_iter()
             .filter(|s| s.resource_types.contains(&t.to_string()) || s.id == "custom")
@@ -113,6 +125,27 @@ fn all_scenarios() -> Vec<Scenario> {
             resource_types: vec!["java".into()],
         },
         Scenario {
+            id: "mysql_slow".into(),
+            name: "MySQL 慢查询 / 锁阻塞".into(),
+            description: "活跃会话、InnoDB 锁等待、连接与错误日志".into(),
+            category: "mysql".into(),
+            resource_types: vec!["mysql".into()],
+        },
+        Scenario {
+            id: "redis_issue".into(),
+            name: "Redis 内存 / 阻塞排查".into(),
+            description: "内存碎片、慢日志、客户端连接与持久化".into(),
+            category: "redis".into(),
+            resource_types: vec!["redis".into()],
+        },
+        Scenario {
+            id: "nginx_error".into(),
+            name: "Nginx 5xx / 连接异常".into(),
+            description: "Worker 进程、监听连接、配置与错误日志".into(),
+            category: "nginx".into(),
+            resource_types: vec!["nginx".into()],
+        },
+        Scenario {
             id: "custom".into(),
             name: "自定义场景".into(),
             description: "基础采集 + 自定义补充说明".into(),
@@ -133,6 +166,27 @@ fn all_scenarios() -> Vec<Scenario> {
             category: "health".into(),
             resource_types: vec!["java".into()],
         },
+        Scenario {
+            id: "health_mysql".into(),
+            name: "MySQL 健康检查".into(),
+            description: "连通性、连接数、InnoDB、慢查询与复制状态".into(),
+            category: "health".into(),
+            resource_types: vec!["mysql".into()],
+        },
+        Scenario {
+            id: "health_redis".into(),
+            name: "Redis 健康检查".into(),
+            description: "内存使用、命中率、持久化、慢日志全面检查".into(),
+            category: "health".into(),
+            resource_types: vec!["redis".into()],
+        },
+        Scenario {
+            id: "health_nginx".into(),
+            name: "Nginx 健康检查".into(),
+            description: "Master/Worker 进程、端口、配置语法与错误日志".into(),
+            category: "health".into(),
+            resource_types: vec!["nginx".into()],
+        },
     ]
 }
 
@@ -149,9 +203,15 @@ pub fn scenario_name(id: &str) -> &str {
         "java_thread" => "线程/死锁排查",
         "java_heap" => "堆内存异常",
         "java_oom" => "OOM / 进程消失",
+        "mysql_slow" => "MySQL 慢查询 / 锁阻塞",
+        "redis_issue" => "Redis 内存 / 阻塞排查",
+        "nginx_error" => "Nginx 5xx / 连接异常",
         "custom" => "自定义场景",
         "health_server" => "服务器健康检查",
         "health_java" => "Java 应用健康检查",
+        "health_mysql" => "MySQL 健康检查",
+        "health_redis" => "Redis 健康检查",
+        "health_nginx" => "Nginx 健康检查",
         _ => id,
     }
 }
@@ -597,6 +657,98 @@ pub fn steps_for_scenario(scenario_id: &str) -> Vec<CollectStepDef> {
                 },
             },
         ],
+        "mysql_slow" => vec![
+            host_basic(),
+            CollectStepDef {
+                id: "mysql_proc",
+                title: "MySQL 活跃会话",
+                step_type: CollectStepType::Exec(
+                    "mysql -h127.0.0.1 -P{{PORT}} -u{{USER}} -e \"SHOW FULL PROCESSLIST;\" 2>/dev/null || echo mysql_connect_failed",
+                ),
+            },
+            CollectStepDef {
+                id: "mysql_innodb",
+                title: "InnoDB 状态与锁",
+                step_type: CollectStepType::Exec(
+                    "mysql -h127.0.0.1 -P{{PORT}} -u{{USER}} -e \"SHOW GLOBAL STATUS LIKE 'Threads%'; SHOW GLOBAL STATUS LIKE 'Innodb_row_lock%';\" 2>/dev/null",
+                ),
+            },
+            CollectStepDef {
+                id: "mysql_log",
+                title: "MySQL 日志",
+                step_type: CollectStepType::Tail {
+                    lines: 200,
+                    config_key: "log_path",
+                },
+            },
+        ],
+        "health_mysql" => vec![
+            host_basic(),
+            CollectStepDef {
+                id: "mysql_alive",
+                title: "MySQL 进程与端口",
+                step_type: CollectStepType::Exec(
+                    "ss -tlnp 2>/dev/null | grep {{PORT}} || netstat -tlnp 2>/dev/null | grep {{PORT}}; ps aux | grep -i mysqld | grep -v grep | head -5",
+                ),
+            },
+            CollectStepDef {
+                id: "mysql_status",
+                title: "连接与核心指标",
+                step_type: CollectStepType::Exec(
+                    "mysql -h127.0.0.1 -P{{PORT}} -u{{USER}} -e \"SELECT VERSION(); SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Threads_running','Max_used_connections','Slow_queries','Aborted_connects');\" 2>/dev/null || echo mysql_query_unavailable",
+                ),
+            },
+            CollectStepDef {
+                id: "mysql_log",
+                title: "MySQL 错误日志",
+                step_type: CollectStepType::Tail {
+                    lines: 120,
+                    config_key: "log_path",
+                },
+            },
+        ],
+        "redis_issue" | "health_redis" => vec![
+            host_basic(),
+            CollectStepDef {
+                id: "redis_info",
+                title: "Redis 内存与客户端",
+                step_type: CollectStepType::Exec(
+                    "redis-cli -h 127.0.0.1 -p {{PORT}} INFO server memory clients stats persistence 2>/dev/null | head -120 || echo redis_cli_unavailable",
+                ),
+            },
+            CollectStepDef {
+                id: "redis_slowlog",
+                title: "Redis 慢日志",
+                step_type: CollectStepType::Exec(
+                    "redis-cli -h 127.0.0.1 -p {{PORT}} SLOWLOG GET 20 2>/dev/null || echo slowlog_unavailable",
+                ),
+            },
+        ],
+        "nginx_error" | "health_nginx" => vec![
+            host_basic(),
+            CollectStepDef {
+                id: "nginx_proc",
+                title: "Nginx 进程与连接",
+                step_type: CollectStepType::Exec(
+                    "ps aux | grep nginx | grep -v grep; ss -s 2>/dev/null; ss -tlnp 2>/dev/null | grep nginx",
+                ),
+            },
+            CollectStepDef {
+                id: "nginx_test",
+                title: "Nginx 配置检查",
+                step_type: CollectStepType::Exec(
+                    "nginx -t 2>&1 || echo nginx_test_unavailable",
+                ),
+            },
+            CollectStepDef {
+                id: "nginx_log",
+                title: "Nginx 错误日志",
+                step_type: CollectStepType::Tail {
+                    lines: 200,
+                    config_key: "log_path",
+                },
+            },
+        ],
         _ => vec![host_basic()],
     }
 }
@@ -628,6 +780,12 @@ mod scenario_tests {
             "java_oom",
             "host_overview",
             "cpu_high",
+            "mysql_slow",
+            "redis_issue",
+            "nginx_error",
+            "health_mysql",
+            "health_redis",
+            "health_nginx",
         ] {
             let plan = get_scenario_plan(id).unwrap_or_else(|e| panic!("{id}: {e}"));
             parse_plan_markdown(&plan.markdown).unwrap_or_else(|e| panic!("{id}: {e}"));

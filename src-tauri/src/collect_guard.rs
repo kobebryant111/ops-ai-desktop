@@ -7,8 +7,15 @@ pub fn validate_command(cmd: &str) -> Result<(), String> {
     if trimmed.contains('\n') {
         return Err("每条命令只能是一行".to_string());
     }
+    if trimmed.contains('`') {
+        return Err("禁止使用反引号命令替换".to_string());
+    }
 
     let lower = trimmed.to_lowercase();
+
+    // Validate $(...) command substitutions first and replace them with a placeholder
+    // so pipes/semicolons inside $(...) are not split at the outer level.
+    let lower = validate_and_mask_substitutions(&lower)?;
 
     // Split compound commands before leaf checks. Order matters: `||` must be
     // handled before `|`, otherwise `grep x || netstat` is split into empty parts.
@@ -43,6 +50,27 @@ pub fn validate_command(cmd: &str) -> Result<(), String> {
     validate_command_leaf(&lower)
 }
 
+fn validate_and_mask_substitutions(lower: &str) -> Result<String, String> {
+    let mut masked = String::with_capacity(lower.len());
+    let mut rest = lower;
+    while let Some(idx) = rest.find("$(") {
+        masked.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(end) = find_matching_paren(after) {
+            let inner = after[..end].trim();
+            if !inner.is_empty() {
+                validate_command(inner)?;
+            }
+            masked.push_str("__sub__");
+            rest = &after[end + 1..];
+        } else {
+            return Err("命令替换语法未闭合".to_string());
+        }
+    }
+    masked.push_str(rest);
+    Ok(masked)
+}
+
 fn validate_command_leaf(lower: &str) -> Result<(), String> {
     let forbidden_substrings = [
         " rm ",
@@ -75,10 +103,23 @@ fn validate_command_leaf(lower: &str) -> Result<(), String> {
         " truncate ",
         " sed -i",
         " sed -i'",
+        " tee ",
         " > /",
         " >> /",
+        " >/",
+        " >>/",
         " >$",
         " >>$",
+        " wget ",
+        " curl -o",
+        " curl -O",
+        " useradd",
+        " userdel",
+        " usermod",
+        " passwd",
+        " crontab -e",
+        " crontab -r",
+        " iptables -f",
         " update ",
         " insert ",
         " delete ",
@@ -94,7 +135,9 @@ fn validate_command_leaf(lower: &str) -> Result<(), String> {
         " config set",
     ];
 
-    let padded = format!(" {} ", lower.replace('\t', " "));
+    // Allow harmless stderr/stdout discard to /dev/null while blocking arbitrary file redirects.
+    let sanitized = lower.replace("2>/dev/null", "").replace(">/dev/null", "");
+    let padded = format!(" {} ", sanitized.replace('\t', " "));
     for needle in forbidden_substrings {
         if padded.contains(needle) {
             return Err(format!(
@@ -109,6 +152,23 @@ fn validate_command_leaf(lower: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+fn find_matching_paren(s: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 pub fn validate_collect_steps(steps: &[crate::models::CollectStepInput]) -> Result<(), String> {
@@ -159,5 +219,23 @@ mod tests {
     #[test]
     fn rejects_empty_segment_from_or() {
         assert!(validate_command("echo ok || ").is_err());
+    }
+
+    #[test]
+    fn rejects_command_substitution_with_unsafe_cmd() {
+        assert!(validate_command("echo $(rm -rf /tmp/x)").is_err());
+        assert!(validate_command("echo `whoami`").is_err());
+    }
+
+    #[test]
+    fn allows_safe_command_substitution_and_dev_null() {
+        validate_command("pid=$(pgrep -f java | head -1); jstat -gc $pid 2>/dev/null")
+            .expect("safe command substitution and 2>/dev/null should be allowed");
+    }
+
+    #[test]
+    fn rejects_arbitrary_redirect_and_tee() {
+        assert!(validate_command("echo x >/etc/passwd").is_err());
+        assert!(validate_command("ps aux | tee /tmp/out.txt").is_err());
     }
 }

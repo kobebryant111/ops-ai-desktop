@@ -6,6 +6,8 @@ import type {
   DiagnosisStatusResponse,
   ReportDetail,
   ReportSummary,
+  CustomScenario,
+  CustomScenarioInput,
   DiscoveredResource,
   Resource,
   ResourceInput,
@@ -60,6 +62,10 @@ export const api = {
     }),
   getScenarioPlan: (scenarioId: string) =>
     invoke<ScenarioPlan>('get_scenario_plan_cmd', { scenarioId }),
+  listCustomScenarios: () => invoke<CustomScenario[]>('list_custom_scenarios'),
+  saveCustomScenario: (input: CustomScenarioInput) =>
+    invoke<CustomScenario>('save_custom_scenario', { input }),
+  deleteCustomScenario: (id: string) => invoke<void>('delete_custom_scenario', { id }),
   collectDiagnosisEvidence: (params: {
     server_id: string;
     resource_id?: string;
@@ -76,6 +82,7 @@ export const api = {
     user_note?: string;
     plan_markdown?: string;
   }) => invoke<{ diagnosis_id: string }>('start_diagnosis', { params }),
+  cancelDiagnosis: (diagnosisId: string) => invoke<void>('cancel_diagnosis', { diagnosisId }),
   getDiagnosisStatus: (diagnosisId: string) =>
     invoke<DiagnosisStatusResponse>('get_diagnosis_status', { diagnosisId }),
   getDiagnosisResult: (diagnosisId: string) =>

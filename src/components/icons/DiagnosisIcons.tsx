@@ -213,6 +213,6 @@ export function ScenarioIcon({ id, active, size = 18 }: { id: string; active?: b
   );
 }
 
-export function CategoryIcon({ category, size = 16 }: { category: 'server' | 'java'; size?: number }) {
+export function CategoryIcon({ category, size = 16 }: { category: string; size?: number }) {
   return category === 'server' ? <IconServer size={size} /> : <IconJava size={size} />;
 }

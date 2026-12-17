@@ -1,6 +1,6 @@
 use crate::models::{DiagnosisStatusResponse, StepProgress};
 use rusqlite::Connection;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 pub struct DiagnosisProgress {
@@ -11,6 +11,7 @@ pub struct DiagnosisProgress {
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub diagnosis_progress: Mutex<HashMap<String, DiagnosisProgress>>,
+    pub cancelled_diagnoses: Mutex<HashSet<String>>,
 }
 
 impl AppState {
@@ -68,5 +69,20 @@ impl AppState {
             status: "unknown".to_string(),
             steps: vec![],
         }
+    }
+
+    pub fn mark_cancelled(&self, id: &str) {
+        let mut set = self.cancelled_diagnoses.lock().unwrap_or_else(PoisonError::into_inner);
+        set.insert(id.to_string());
+    }
+
+    pub fn is_cancelled(&self, id: &str) -> bool {
+        let set = self.cancelled_diagnoses.lock().unwrap_or_else(PoisonError::into_inner);
+        set.contains(id)
+    }
+
+    pub fn clear_cancelled(&self, id: &str) {
+        let mut set = self.cancelled_diagnoses.lock().unwrap_or_else(PoisonError::into_inner);
+        set.remove(id);
     }
 }
