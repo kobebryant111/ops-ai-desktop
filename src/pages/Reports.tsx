@@ -33,7 +33,10 @@ function isFaultReport(scenarioId?: string, title?: string) {
   return !!title?.includes('故障');
 }
 
-function reportKind(scenarioId?: string, title?: string) {
+function reportKind(scenarioId?: string, title?: string, type?: string) {
+  if (type === 'batch_inspection') {
+    return { label: '批量巡检', variant: 'info' as const };
+  }
   if (isHealthReport(scenarioId, title)) {
     return { label: '健康诊断', variant: 'success' as const };
   }
@@ -235,7 +238,7 @@ export function ReportsPage({ initialReportId }: { initialReportId?: string }) {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredReports.map((r) => {
-            const kind = reportKind(r.scenario_id, r.title);
+            const kind = reportKind(r.scenario_id, r.title, r.type);
             const loading = loadingId === r.id;
             const isPicked = compareIds.includes(r.id);
             return (

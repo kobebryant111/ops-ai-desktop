@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api/tauri';
 import { Badge, envVariant, statusVariant } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -36,6 +36,7 @@ const emptyForm = (): ServerInput => ({
   bastion_private_key: '',
   bastion_passphrase: '',
   env: 'prod',
+  system_name: '',
   tags: '',
   remark: '',
 });
@@ -49,6 +50,7 @@ function probeLabel(status?: string) {
 function ServerFormFields({
   form,
   setForm,
+  existingSystems,
   showPwd,
   setShowPwd,
   detectedOs,
@@ -58,6 +60,7 @@ function ServerFormFields({
 }: {
   form: ServerInput;
   setForm: (f: ServerInput) => void;
+  existingSystems: string[];
   showPwd: boolean;
   setShowPwd: (v: boolean) => void;
   detectedOs?: string;
@@ -70,6 +73,33 @@ function ServerFormFields({
       <FormSection title="基本信息">
         <Field label="名称">
           <Input placeholder="如：核心交易-01" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        </Field>
+        <Field label="所属系统">
+          <div className="space-y-2">
+            <Input
+              placeholder="如：核心交易系统（可选，用于批量巡检按系统勾选）"
+              value={form.system_name || ''}
+              onChange={(e) => setForm({ ...form, system_name: e.target.value })}
+            />
+            {existingSystems.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {existingSystems.map((sys) => (
+                  <button
+                    key={sys}
+                    type="button"
+                    onClick={() => setForm({ ...form, system_name: sys })}
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                      form.system_name === sys
+                        ? 'border-accent bg-accent/10 text-accent font-medium'
+                        : 'border-border bg-surface-elevated text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {sys}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </Field>
         <Field label="环境">
           <SegmentSelect
@@ -236,7 +266,19 @@ export function ServersPage() {
   const [showPwd, setShowPwd] = useState(false);
   const [detectedOs, setDetectedOs] = useState('');
   const [probing, setProbing] = useState(false);
+  const [systemFilter, setSystemFilter] = useState('all');
   const [msg, setMsg] = useState('');
+
+  const existingSystems = useMemo(
+    () => Array.from(new Set(servers.map((s) => s.system_name?.trim()).filter(Boolean) as string[])),
+    [servers],
+  );
+
+  const visibleServers = useMemo(() => {
+    if (systemFilter === 'all') return servers;
+    if (systemFilter === '__ungrouped__') return servers.filter((s) => !s.system_name?.trim());
+    return servers.filter((s) => s.system_name === systemFilter);
+  }, [servers, systemFilter]);
 
   const load = useCallback(async () => {
     setServers(await api.listServers());
@@ -274,6 +316,7 @@ export function ServersPage() {
       bastion_private_key: s.bastion_private_key || '',
       bastion_passphrase: s.bastion_passphrase || '',
       env: s.env,
+      system_name: s.system_name || '',
       tags: s.tags || '',
       remark: s.remark || '',
     });
@@ -348,33 +391,64 @@ export function ServersPage() {
   return (
     <div className="max-w-[1200px] mx-auto space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-text-secondary">
-          共 <span className="font-medium text-text-primary">{servers.length}</span> 台服务器
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-text-secondary m-0 mr-2">
+            共 <span className="font-medium text-text-primary">{visibleServers.length}</span> 台服务器
+          </p>
+          {existingSystems.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'all', label: '全部系统' },
+                ...existingSystems.map((sys) => ({ id: sys, label: sys })),
+                { id: '__ungrouped__', label: '未分组' },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSystemFilter(item.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                    systemFilter === item.id
+                      ? 'border-accent bg-accent/10 text-accent font-medium'
+                      : 'border-border bg-surface text-text-secondary hover:text-text-primary'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <Button variant="primary" onClick={openCreate}>+ 新增服务器</Button>
       </div>
 
       <Card padding={false}>
-        {servers.length === 0 ? (
+        {visibleServers.length === 0 ? (
           <EmptyState
-            title="还没有服务器"
+            title={servers.length === 0 ? '还没有服务器' : '当前系统下暂无服务器'}
             description="录入 SSH 连接信息后即可进行探测与 AI 诊断"
-            action={<Button variant="primary" onClick={openCreate}>新增第一台服务器</Button>}
+            action={<Button variant="primary" onClick={openCreate}>新增服务器</Button>}
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="data-table">
               <thead>
                 <tr>
-                  {['名称', '主机地址', '环境', '操作系统', '探测状态', '操作'].map((h) => (
+                  {['名称', '所属系统', '主机地址', '环境', '操作系统', '探测状态', '操作'].map((h) => (
                     <th key={h}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {servers.map((s) => (
+                {visibleServers.map((s) => (
                   <tr key={s.id}>
                     <td className="font-medium">{s.name}</td>
+                    <td>
+                      {s.system_name ? (
+                        <Badge variant="neutral">{s.system_name}</Badge>
+                      ) : (
+                        <span className="text-text-muted text-xs">—</span>
+                      )}
+                    </td>
                     <td className="text-text-secondary font-mono text-xs">{s.host}:{s.port}</td>
                     <td><Badge variant={envVariant(s.env)}>{s.env.toUpperCase()}</Badge></td>
                     <td className="text-text-secondary text-sm">{s.os_type || '—'}</td>
@@ -422,6 +496,7 @@ export function ServersPage() {
         <ServerFormFields
           form={form}
           setForm={setForm}
+          existingSystems={existingSystems}
           showPwd={showPwd}
           setShowPwd={setShowPwd}
           detectedOs={detectedOs}

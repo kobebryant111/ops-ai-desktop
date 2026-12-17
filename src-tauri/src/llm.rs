@@ -1,17 +1,26 @@
 use crate::models::Settings;
 use serde_json::json;
 
-pub const FAULT_ANALYSIS_SYSTEM_PROMPT: &str = "你是企业内网运维故障分析助手。仅根据用户提供的「故障场景」「对象信息」「采集证据」进行根因分析。\n\
-输出 Markdown。报告**第一行必须是** `## 诊断概要`，用**一段话（100字以内）**概括故障现象、最可能原因与风险等级，优先突出问题和影响。\n\
-随后必须包含以下章节：\n\
-1. 基本信息\n2. 现象摘要\n3. 关键证据\n4. 可能原因（按概率排序）\n5. 建议排查步骤\n6. 风险等级（低/中/高）\n7. 数据缺失说明（如有失败步骤）\n\
-禁止编造未出现在证据中的数值、日志内容或配置项。";
+pub const FAULT_ANALYSIS_SYSTEM_PROMPT: &str = "你是资深企业运维故障分析专家。仅根据用户提供的「故障场景」「分析对象」「采集证据」进行根因分析。\n\
+输出规范 Markdown，重点突出根因与可执行排查命令，禁止流水账和编造未出现的数值/日志。\n\
+报告**第一行必须是** `## 诊断概要`，用**一段话（100字以内）**概括故障现象、最可能根因与风险等级（低/中/高）。\n\
+随后严格包含以下章节：\n\
+## 1. 基本信息\n用紧凑的 4 列表格（`| 对象 | 地址/环境 | 关键规格 | 采集时间 |`）展示，最多 2 行，禁止竖排罗列。\n\
+## 2. 现象与关键证据\n提炼核心异常指标与原文日志片段。\n\
+## 3. 可能原因（按概率排序）\n每条说明触发机制与证据支撑。\n\
+## 4. 建议排查与修复步骤\n给出**可直接复制执行的只读验证或修复命令**（`bash` 代码块）并标注风险等级与注意事项。\n\
+## 5. 风险等级\n明确输出 `低`、`中` 或 `高`。\n\
+## 6. 数据缺失说明\n仅在有失败步骤或工具缺失时输出。";
 
-pub const HEALTH_CHECK_SYSTEM_PROMPT: &str = "你是企业内网运维健康检查助手。根据采集证据评估服务器或 Java 应用是否健康。\n\
-输出 Markdown。报告**第一行必须是** `## 诊断概要`，用**一段话（100字以内）**概括综合健康结论，优先突出异常项、关注项与风险；若整体健康，明确说明健康。\n\
-随后必须包含以下章节：\n\
-1. 基本信息\n2. 检查项结果（逐项标注：正常 / 关注 / 异常）\n3. 综合健康结论（健康 / 亚健康 / 异常）\n4. 需关注项与优化建议\n5. 风险等级（低/中/高）\n6. 数据缺失说明（如有失败步骤）\n\
-禁止编造未出现在证据中的数值、日志内容或配置项。";
+pub const HEALTH_CHECK_SYSTEM_PROMPT: &str = "你是资深企业运维架构师。根据采集证据对服务器、Java 应用或中间件进行健康评估。\n\
+输出规范 Markdown，做到**先结论、重异常、给命令**，禁止流水账和编造未出现的数值/日志。\n\
+报告**第一行必须是** `## 诊断概要`，用**一段话（100字以内）**概括综合健康结论、风险等级与最核心的异常/关注项。\n\
+随后严格包含以下章节：\n\
+## 1. 基本信息\n用紧凑的 4 列表格（`| 服务器/对象 | 地址与环境 | 规格（CPU/内存/Swap） | 系统与运行时长 |`）展示，最多 2 行，禁止竖排罗列十多行。\n\
+## 2. 检查项结果\n固定使用 3 列表格 `| 检查项 | 状态 | 证据与判断 |`。其中「状态」列**只能填写** `正常`、`关注` 或 `异常`（不要加其他文字或符号），「证据与判断」列必须引用采集到的具体数值。\n\
+## 3. 异常与关注项详情\n对所有 `异常` 和 `关注` 项逐条展开（若全部正常则简述“未发现异常项”）。每条必须包含：\n- 现象与原始证据\n- 潜在风险\n- **建议排查 / 修复命令**（给出可直接复制执行的 `bash` 代码块，并标注操作风险）\n\
+## 4. 综合健康结论\n明确标注 `综合健康结论：健康` / `亚健康` / `异常` 与 `风险等级：低` / `中` / `高`。\n\
+## 5. 数据缺失说明\n仅在有失败步骤或采集工具（如 mpstat/iostat）未安装时输出，否则省略此节。";
 
 pub const SYSTEM_PROMPT: &str = FAULT_ANALYSIS_SYSTEM_PROMPT;
 
@@ -65,10 +74,10 @@ pub async fn chat_completion_with_system(
     }
 
     let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let content = value["choices"][0]["message"]["content"]
+    let raw_content = value["choices"][0]["message"]["content"]
         .as_str()
-        .unwrap_or("")
-        .to_string();
+        .unwrap_or("");
+    let content = clean_llm_output(raw_content);
     if content.is_empty() {
         return Err("大模型返回为空".to_string());
     }
@@ -136,10 +145,10 @@ where
 
     if !content_type.contains("text/event-stream") {
         let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-        let content = value["choices"][0]["message"]["content"]
+        let raw_content = value["choices"][0]["message"]["content"]
             .as_str()
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
+        let content = clean_llm_output(raw_content);
         if content.is_empty() {
             return Err("大模型返回为空".to_string());
         }
@@ -172,10 +181,11 @@ where
         }
     }
 
-    if full.is_empty() {
+    let cleaned = clean_llm_output(&full);
+    if cleaned.is_empty() {
         return Err("大模型返回为空".to_string());
     }
-    Ok(full)
+    Ok(cleaned)
 }
 
 pub async fn chat_with_history(
@@ -217,10 +227,53 @@ pub async fn chat_with_history(
         return Err(format!("HTTP {} {}", status, truncate(&text, 500)));
     }
     let value: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(value["choices"][0]["message"]["content"]
+    let raw = value["choices"][0]["message"]["content"]
         .as_str()
-        .unwrap_or("")
-        .to_string())
+        .unwrap_or("");
+    Ok(strip_thinking_blocks(raw))
+}
+
+/// Strips `<think>...</think>` blocks and any leading English/preamble chatter before the report heading.
+pub fn clean_llm_output(raw: &str) -> String {
+    let mut text = strip_thinking_blocks(raw);
+    let trimmed = text.trim();
+
+    // Unwrap outer ```markdown ... ``` fence if the model wrapped the whole report
+    if let Some(inner) = trimmed.strip_prefix("```markdown").or_else(|| trimmed.strip_prefix("```md")) {
+        if let Some(body) = inner.trim().strip_suffix("```") {
+            text = body.trim().to_string();
+        }
+    }
+
+    // Drop any leading English preamble before the first expected Chinese report heading
+    for marker in ["## 诊断概要", "# 诊断概要", "## 1. 基本信息", "# 1. 基本信息"] {
+        if let Some(idx) = text.find(marker) {
+            return text[idx..].trim().to_string();
+        }
+    }
+
+    text.trim().to_string()
+}
+
+fn strip_thinking_blocks(raw: &str) -> String {
+    let mut s = raw.to_string();
+    // Handle </think> without opening tag
+    if let Some(end_idx) = s.find("</think>") {
+        if !s[..end_idx].contains("<think>") {
+            s = s[end_idx + "</think>".len()..].to_string();
+        }
+    }
+    while let Some(start) = s.find("<think>") {
+        if let Some(rel_end) = s[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            s.replace_range(start..end, "");
+        } else {
+            // Unclosed <think> during streaming: hide the thinking tail
+            s.truncate(start);
+            break;
+        }
+    }
+    s.trim().to_string()
 }
 
 pub async fn test_ai_connection(settings: &Settings) -> Result<String, String> {
@@ -478,5 +531,20 @@ mod tests {
         let md = "## 诊断概要\n\n主机亚健康：近期发生 OOM，内存仅 1.8Gi 且无 Swap，建议排查 Java 堆配置。\n\n## 1. 基本信息";
         let summary = extract_report_summary(md);
         assert!(summary.contains("OOM"));
+    }
+
+    #[test]
+    fn strips_think_and_english_preamble() {
+        let raw = "<think>Let me analyze the CPU and memory metrics...</think>\nSure, here is the report:\n\n## 诊断概要\n\n主机健康。\n\n## 1. 基本信息";
+        let cleaned = clean_llm_output(raw);
+        assert!(cleaned.starts_with("## 诊断概要"));
+        assert!(!cleaned.contains("Let me analyze"));
+        assert!(!cleaned.contains("Sure, here is"));
+    }
+
+    #[test]
+    fn hides_unclosed_think_during_streaming() {
+        let partial = "<think>Thinking in English...";
+        assert_eq!(clean_llm_output(partial), "");
     }
 }

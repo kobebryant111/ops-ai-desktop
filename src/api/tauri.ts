@@ -73,8 +73,23 @@ export const api = {
     user_note?: string;
     plan_markdown?: string;
   }) => invoke<{ diagnosis_id: string }>('collect_diagnosis_evidence', { params }),
-  analyzeDiagnosis: (diagnosisId: string) =>
-    invoke<{ ok: boolean; message: string }>('analyze_diagnosis', { diagnosisId }),
+  analyzeDiagnosis: (diagnosisId: string, autoSaveReport = true) =>
+    invoke<{ ok: boolean; message: string }>('analyze_diagnosis', { diagnosisId, autoSaveReport }),
+  saveBatchInspectionReport: (
+    items: {
+      server_name: string;
+      host: string;
+      env: string;
+      label: string;
+      status: string;
+      health_status?: string;
+      risk_level?: string;
+      summary?: string;
+      markdown?: string;
+      error?: string;
+    }[],
+    title?: string,
+  ) => invoke<{ report_id: string }>('save_batch_inspection_report', { title: title || null, items }),
   startDiagnosis: (params: {
     server_id: string;
     resource_id?: string;

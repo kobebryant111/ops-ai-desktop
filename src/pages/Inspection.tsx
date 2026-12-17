@@ -83,6 +83,7 @@ export function InspectionPage() {
   const [running, setRunning] = useState(false);
   const [items, setItems] = useState<InspectionItem[]>([]);
   const [previewItem, setPreviewItem] = useState<InspectionItem | null>(null);
+  const [batchMsg, setBatchMsg] = useState('');
   const cancelRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -101,8 +102,28 @@ export function InspectionPage() {
     load().catch(console.error);
   }, [load]);
 
+  const systemGroups = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const s of servers) {
+      const key = s.system_name?.trim() || '未分组';
+      const arr = map.get(key) || [];
+      arr.push(s.id);
+      map.set(key, arr);
+    }
+    return Array.from(map.entries()).map(([name, serverIds]) => ({ name, serverIds }));
+  }, [servers]);
+
   const toggleServer = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSystemGroup = (serverIds: string[]) => {
+    const allSelected = serverIds.every((id) => selectedIds.includes(id));
+    if (allSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !serverIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...serverIds])));
+    }
   };
 
   const updateItem = (key: string, patch: Partial<InspectionItem>) => {
@@ -140,9 +161,11 @@ export function InspectionPage() {
     }
 
     cancelRef.current = false;
+    setBatchMsg('');
     setItems(queue);
     setRunning(true);
 
+    const completedMap = new Map<string, InspectionItem>();
     let cursor = 0;
     const worker = async () => {
       while (!cancelRef.current) {
@@ -164,19 +187,34 @@ export function InspectionPage() {
             break;
           }
           updateItem(item.key, { status: 'analyzing' });
-          await api.analyzeDiagnosis(diagnosis_id);
+          await api.analyzeDiagnosis(diagnosis_id, false);
           await waitForStatus(diagnosis_id, ['success', 'partial'], () => {});
           const res = await api.getDiagnosisResult(diagnosis_id);
           const md = getReportMarkdown(res);
           const parsed = parseHealthAndRisk(md);
+          const doneItem: InspectionItem = {
+            ...item,
+            diagnosisId: diagnosis_id,
+            status: 'done',
+            markdown: md,
+            ...parsed,
+          };
+          completedMap.set(item.key, doneItem);
           updateItem(item.key, {
             status: 'done',
             markdown: md,
             ...parsed,
           });
         } catch (e) {
+          const finalStatus = cancelRef.current ? 'cancelled' : 'failed';
+          const failedItem: InspectionItem = {
+            ...item,
+            status: finalStatus,
+            error: String(e),
+          };
+          completedMap.set(item.key, failedItem);
           updateItem(item.key, {
-            status: cancelRef.current ? 'cancelled' : 'failed',
+            status: finalStatus,
             error: String(e),
           });
         }
@@ -186,6 +224,37 @@ export function InspectionPage() {
     const workerCount = Math.min(concurrency, queue.length);
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     setRunning(false);
+
+    if (!cancelRef.current && completedMap.size > 0) {
+      try {
+        const payload = queue.map((q) => {
+          const done = completedMap.get(q.key) || q;
+          return {
+            server_name: done.server.name,
+            host: done.server.host,
+            env: done.server.env,
+            label: done.label,
+            status: done.status,
+            health_status: done.healthStatus === 'unknown' ? undefined : done.healthStatus,
+            risk_level: done.riskLevel === 'unknown' ? undefined : done.riskLevel,
+            summary: done.summary,
+            markdown: done.markdown,
+            error: done.error,
+          };
+        });
+        const chosenSystems = Array.from(
+          new Set(chosen.map((s) => s.system_name?.trim()).filter(Boolean) as string[]),
+        );
+        const batchTitle =
+          chosenSystems.length === 1
+            ? `批量巡检总览 · ${chosenSystems[0]} (${payload.length} 项)`
+            : undefined;
+        await api.saveBatchInspectionReport(payload, batchTitle);
+        setBatchMsg('已自动生成 1 份批量巡检总报告（已按异常优先排序，可在「报告」页查看）');
+      } catch (e) {
+        setBatchMsg(`汇总报告保存失败: ${String(e)}`);
+      }
+    }
   };
 
   const stopBatch = async () => {
@@ -241,6 +310,10 @@ export function InspectionPage() {
         }
       />
 
+      {batchMsg && (
+        <p className="text-sm rounded-xl px-4 py-2.5 text-success bg-success/10 m-0">{batchMsg}</p>
+      )}
+
       <Card
         title="巡检范围与并发设置"
         headerAction={
@@ -294,6 +367,33 @@ export function InspectionPage() {
             </div>
           </div>
 
+          {systemGroups.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-text-muted">按系统勾选：</span>
+              {systemGroups.map((g) => {
+                const selectedCount = g.serverIds.filter((id) => selectedIds.includes(id)).length;
+                const allIn = selectedCount === g.serverIds.length && g.serverIds.length > 0;
+                return (
+                  <button
+                    key={g.name}
+                    type="button"
+                    disabled={running}
+                    onClick={() => toggleSystemGroup(g.serverIds)}
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition-colors disabled:opacity-50 ${
+                      allIn
+                        ? 'border-accent bg-accent/10 text-accent font-medium'
+                        : selectedCount > 0
+                        ? 'border-accent/40 bg-accent/5 text-text-primary'
+                        : 'border-border bg-surface-elevated text-text-secondary hover:text-text-primary'
+                    }`}
+                  >
+                    {g.name} ({selectedCount}/{g.serverIds.length})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {servers.length === 0 ? (
             <p className="text-sm text-text-muted">暂无服务器，请先在「服务器管理」中添加。</p>
           ) : (
@@ -315,9 +415,10 @@ export function InspectionPage() {
                       onChange={() => toggleServer(s.id)}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="text-sm font-medium truncate">{s.name}</span>
                         <Badge variant={envVariant(s.env)}>{s.env.toUpperCase()}</Badge>
+                        {s.system_name && <Badge variant="neutral">{s.system_name}</Badge>}
                       </div>
                       <p className="text-xs text-text-muted font-mono truncate m-0">
                         {s.host} · {resCount} 个资源
@@ -401,6 +502,27 @@ export function InspectionPage() {
         open={!!previewItem}
         onClose={() => setPreviewItem(null)}
         title={previewItem ? `${previewItem.server.name} · ${previewItem.label}` : ''}
+        size="xl"
+        footer={
+          previewItem?.diagnosisId && (
+            <div className="flex justify-end gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={async () => {
+                  if (!previewItem?.diagnosisId) return;
+                  await api.saveDiagnosisReport(previewItem.diagnosisId);
+                  setBatchMsg(`已将「${previewItem.server.name}」另存为独立报告`);
+                }}
+              >
+                另存为独立报告
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setPreviewItem(null)}>
+                关闭
+              </Button>
+            </div>
+          )
+        }
       >
         {previewItem?.markdown && <MarkdownView content={previewItem.markdown} />}
       </Modal>

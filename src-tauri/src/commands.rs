@@ -339,6 +339,7 @@ pub fn analyze_diagnosis(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     diagnosis_id: String,
+    auto_save_report: Option<bool>,
 ) -> Result<OkMessage, String> {
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
@@ -349,7 +350,12 @@ pub fn analyze_diagnosis(
             return Err("请先完成证据采集".to_string());
         }
     }
-    run_analyze_diagnosis_async(Some(app), state.inner().clone(), diagnosis_id.clone());
+    run_analyze_diagnosis_async(
+        Some(app),
+        state.inner().clone(),
+        diagnosis_id.clone(),
+        auto_save_report.unwrap_or(true),
+    );
     Ok(OkMessage {
         ok: true,
         message: "AI 分析已开始".to_string(),
@@ -447,6 +453,207 @@ pub async fn diagnosis_chat_cmd(
     };
     let reply = diagnosis_chat(state.inner(), &settings, &diagnosis_id, &message).await?;
     Ok(ChatResponse { reply })
+}
+
+#[derive(serde::Deserialize)]
+pub struct BatchReportItemInput {
+    pub server_name: String,
+    pub host: String,
+    pub env: String,
+    pub label: String,
+    pub status: String,
+    pub health_status: Option<String>,
+    pub risk_level: Option<String>,
+    pub summary: Option<String>,
+    pub markdown: Option<String>,
+    pub error: Option<String>,
+}
+
+fn severity_rank(item: &BatchReportItemInput) -> u8 {
+    if item.status == "failed" {
+        return 1;
+    }
+    match item.health_status.as_deref() {
+        Some("abnormal") => 0,
+        Some("subhealthy") => 2,
+        Some("healthy") => 4,
+        _ => 3,
+    }
+}
+
+fn health_cn(h: Option<&str>) -> &str {
+    match h {
+        Some("abnormal") => "异常",
+        Some("subhealthy") => "亚健康",
+        Some("healthy") => "健康",
+        _ => "—",
+    }
+}
+
+fn risk_cn(r: Option<&str>) -> &str {
+    match r {
+        Some("high") => "高风险",
+        Some("medium") => "中风险",
+        Some("low") => "低风险",
+        _ => "—",
+    }
+}
+
+fn extract_issue_excerpt(md: &str) -> String {
+    let lines: Vec<&str> = md.lines().collect();
+    let mut capture = false;
+    let mut buf = Vec::new();
+    for line in &lines {
+        let t = line.trim();
+        if t.starts_with("## ") || t.starts_with("# ") {
+            if t.contains("异常") || t.contains("关注") || t.contains("建议") || t.contains("问题") {
+                capture = true;
+                continue;
+            } else if capture {
+                break;
+            }
+        }
+        if capture && !t.is_empty() {
+            buf.push(*line);
+            if buf.len() >= 18 {
+                break;
+            }
+        }
+    }
+    if buf.is_empty() {
+        lines
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .take(8)
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        buf.join("\n")
+    }
+}
+
+#[tauri::command]
+pub fn save_batch_inspection_report(
+    state: State<'_, Arc<AppState>>,
+    title: Option<String>,
+    mut items: Vec<BatchReportItemInput>,
+) -> Result<SaveReportResponse, String> {
+    if items.is_empty() {
+        return Err("巡检结果为空，无法生成报告".to_string());
+    }
+    items.sort_by_key(severity_rank);
+
+    let total = items.len();
+    let abnormal = items.iter().filter(|i| i.health_status.as_deref() == Some("abnormal")).count();
+    let subhealthy = items.iter().filter(|i| i.health_status.as_deref() == Some("subhealthy")).count();
+    let healthy = items.iter().filter(|i| i.health_status.as_deref() == Some("healthy")).count();
+    let failed = items.iter().filter(|i| i.status == "failed").count();
+
+    let overall_health = if abnormal > 0 || failed > 0 {
+        "abnormal"
+    } else if subhealthy > 0 {
+        "subhealthy"
+    } else {
+        "healthy"
+    };
+    let overall_risk = if abnormal > 0 || items.iter().any(|i| i.risk_level.as_deref() == Some("high")) {
+        "high"
+    } else if subhealthy > 0 || failed > 0 || items.iter().any(|i| i.risk_level.as_deref() == Some("medium")) {
+        "medium"
+    } else {
+        "low"
+    };
+
+    let problem_names: Vec<String> = items
+        .iter()
+        .filter(|i| matches!(i.health_status.as_deref(), Some("abnormal" | "subhealthy")) || i.status == "failed")
+        .take(3)
+        .map(|i| i.server_name.clone())
+        .collect();
+
+    let summary = if problem_names.is_empty() {
+        format!("本次共巡检 {total} 项，全部健康运行，未发现异常。")
+    } else {
+        format!(
+            "共巡检 {total} 项：异常 {abnormal}、亚健康 {subhealthy}、失败 {failed}，重点关注 {}。",
+            problem_names.join("、")
+        )
+    };
+
+    let mut md = String::new();
+    md.push_str(&format!("## 诊断概要\n\n{summary}\n\n"));
+    md.push_str(&format!(
+        "## 1. 巡检结果汇总（共 {total} 项：健康 {healthy} · 亚健康 {subhealthy} · 异常 {abnormal} · 失败 {failed}）\n\n"
+    ));
+    md.push_str("| 服务器 | 检查项 | 健康状态 | 风险等级 | 问题/结论摘要 |\n|---|---|---|---|---|\n");
+    for it in &items {
+        let note = it
+            .error
+            .as_deref()
+            .or(it.summary.as_deref())
+            .unwrap_or("—")
+            .replace('|', " ")
+            .replace('\n', " ");
+        md.push_str(&format!(
+            "| {} ({}) | {} | {} | {} | {} |\n",
+            it.server_name,
+            it.host,
+            it.label,
+            health_cn(it.health_status.as_deref()),
+            risk_cn(it.risk_level.as_deref()),
+            note
+        ));
+    }
+
+    let issue_items: Vec<&BatchReportItemInput> = items
+        .iter()
+        .filter(|i| matches!(i.health_status.as_deref(), Some("abnormal" | "subhealthy")) || i.status == "failed")
+        .collect();
+
+    md.push_str("\n## 2. 重点异常与问题详情\n\n");
+    if issue_items.is_empty() {
+        md.push_str("本次巡检所有目标均处于健康状态，无异常需要处理。\n");
+    } else {
+        for it in issue_items {
+            md.push_str(&format!(
+                "### {} ({}) · {} [{}]\n\n",
+                it.server_name,
+                it.host,
+                it.label,
+                if it.status == "failed" {
+                    "执行失败"
+                } else {
+                    health_cn(it.health_status.as_deref())
+                }
+            ));
+            if let Some(err) = &it.error {
+                md.push_str(&format!("> 执行异常：{err}\n\n"));
+            } else if let Some(raw_md) = &it.markdown {
+                md.push_str(&extract_issue_excerpt(raw_md));
+                md.push_str("\n\n");
+            }
+        }
+    }
+
+    md.push_str(&format!(
+        "\n## 3. 综合结论与风险等级\n\n综合健康结论：{} · 风险等级：{}\n",
+        health_cn(Some(overall_health)),
+        risk_cn(Some(overall_risk))
+    ));
+
+    let report_title = title.unwrap_or_else(|| format!("批量巡检总览 · {total} 项"));
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let report_id = db::save_batch_report(
+        &conn,
+        &report_title,
+        &summary,
+        Some(overall_risk),
+        Some(overall_health),
+        &md,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(SaveReportResponse { report_id })
 }
 
 #[tauri::command]

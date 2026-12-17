@@ -139,6 +139,7 @@ fn migrate(conn: &Connection) -> Result<()> {
             ("bastion_auth_type", "TEXT"),
             ("bastion_private_key", "TEXT"),
             ("bastion_passphrase", "TEXT"),
+            ("system_name", "TEXT"),
         ],
     )?;
     ensure_columns(
@@ -274,6 +275,7 @@ fn map_server(row: &rusqlite::Row<'_>) -> rusqlite::Result<Server> {
         bastion_private_key: decrypt_opt(row.get("bastion_private_key").ok().flatten()),
         bastion_passphrase: decrypt_opt(row.get("bastion_passphrase").ok().flatten()),
         env: row.get("env")?,
+        system_name: row.get("system_name").ok().flatten(),
         os_type: row.get("os_type")?,
         tags: row.get("tags")?,
         remark: row.get("remark")?,
@@ -323,9 +325,15 @@ pub fn create_server(conn: &Connection, input: &ServerInput) -> Result<Server> {
     let id = Uuid::new_v4().to_string();
     let now = now_iso();
     let auth_type = input.auth_type.as_deref().unwrap_or("password");
+    let system_name = input
+        .system_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     conn.execute(
-        "INSERT INTO servers (id,name,host,port,username,password,auth_type,private_key,passphrase,bastion_host,bastion_port,bastion_username,bastion_password,bastion_auth_type,bastion_private_key,bastion_passphrase,env,os_type,tags,remark,created_at,updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+        "INSERT INTO servers (id,name,host,port,username,password,auth_type,private_key,passphrase,bastion_host,bastion_port,bastion_username,bastion_password,bastion_auth_type,bastion_private_key,bastion_passphrase,env,system_name,os_type,tags,remark,created_at,updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
         params![
             id,
             input.name,
@@ -344,6 +352,7 @@ pub fn create_server(conn: &Connection, input: &ServerInput) -> Result<Server> {
             encrypt_opt(input.bastion_private_key.as_deref()),
             encrypt_opt(input.bastion_passphrase.as_deref()),
             input.env,
+            system_name,
             input.os_type,
             input.tags,
             input.remark,
@@ -362,8 +371,14 @@ pub fn update_server(conn: &Connection, id: &str, input: &ServerInput) -> Result
         _ => existing.os_type,
     };
     let auth_type = input.auth_type.as_deref().unwrap_or("password");
+    let system_name = input
+        .system_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     conn.execute(
-        "UPDATE servers SET name=?1,host=?2,port=?3,username=?4,password=?5,auth_type=?6,private_key=?7,passphrase=?8,bastion_host=?9,bastion_port=?10,bastion_username=?11,bastion_password=?12,bastion_auth_type=?13,bastion_private_key=?14,bastion_passphrase=?15,env=?16,os_type=?17,tags=?18,remark=?19,updated_at=?20 WHERE id=?21",
+        "UPDATE servers SET name=?1,host=?2,port=?3,username=?4,password=?5,auth_type=?6,private_key=?7,passphrase=?8,bastion_host=?9,bastion_port=?10,bastion_username=?11,bastion_password=?12,bastion_auth_type=?13,bastion_private_key=?14,bastion_passphrase=?15,env=?16,system_name=?17,os_type=?18,tags=?19,remark=?20,updated_at=?21 WHERE id=?22",
         params![
             input.name,
             input.host,
@@ -381,6 +396,7 @@ pub fn update_server(conn: &Connection, id: &str, input: &ServerInput) -> Result
             encrypt_opt(input.bastion_private_key.as_deref()),
             encrypt_opt(input.bastion_passphrase.as_deref()),
             input.env,
+            system_name,
             os_type,
             input.tags,
             input.remark,
@@ -733,6 +749,7 @@ pub fn list_server_cards(conn: &Connection, env: Option<&str>, keyword: Option<&
             name: s.name,
             host: s.host,
             env: s.env,
+            system_name: s.system_name,
             os_type: s.os_type,
             resource_count: resources.len() as i64,
             resource_summary,
@@ -851,6 +868,23 @@ pub fn save_report_from_diagnosis(
     conn.execute(
         "INSERT INTO reports (id,type,ref_id,title,summary,risk_level,health_status,markdown,created_at) VALUES (?1,'diagnosis',?2,?3,?4,?5,?6,?7,?8)",
         params![id, diagnosis.id, title, summary, risk_level, health_status, markdown, now_iso()],
+    )?;
+    Ok(id)
+}
+
+pub fn save_batch_report(
+    conn: &Connection,
+    title: &str,
+    summary: &str,
+    risk_level: Option<&str>,
+    health_status: Option<&str>,
+    markdown: &str,
+) -> Result<String> {
+    let id = Uuid::new_v4().to_string();
+    let ref_id = format!("batch_{}", Uuid::new_v4().simple());
+    conn.execute(
+        "INSERT INTO reports (id,type,ref_id,title,summary,risk_level,health_status,markdown,created_at) VALUES (?1,'batch_inspection',?2,?3,?4,?5,?6,?7,?8)",
+        params![id, ref_id, title, summary, risk_level, health_status, markdown, now_iso()],
     )?;
     Ok(id)
 }

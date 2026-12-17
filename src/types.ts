@@ -28,6 +28,7 @@ export interface Server {
   bastion_private_key?: string;
   bastion_passphrase?: string;
   env: string;
+  system_name?: string;
   os_type?: string;
   tags?: string;
   remark?: string;
@@ -55,6 +56,7 @@ export interface ServerInput {
   bastion_private_key?: string;
   bastion_passphrase?: string;
   env: string;
+  system_name?: string;
   os_type?: string;
   tags?: string;
   remark?: string;
@@ -160,6 +162,7 @@ export interface ServerCard {
   name: string;
   host: string;
   env: string;
+  system_name?: string;
   os_type?: string;
   resource_count: number;
   resource_summary: { type: string; count: number }[];

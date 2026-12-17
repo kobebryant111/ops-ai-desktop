@@ -81,9 +81,14 @@ pub fn run_collect_evidence_async(
     });
 }
 
-pub fn run_analyze_diagnosis_async(app: Option<AppHandle>, state: Arc<AppState>, diagnosis_id: String) {
+pub fn run_analyze_diagnosis_async(
+    app: Option<AppHandle>,
+    state: Arc<AppState>,
+    diagnosis_id: String,
+    auto_save_report: bool,
+) {
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = run_analyze_diagnosis(app.as_ref(), &state, &diagnosis_id).await {
+        if let Err(e) = run_analyze_diagnosis(app.as_ref(), &state, &diagnosis_id, auto_save_report).await {
             if e == "诊断已取消" {
                 emit_progress(app.as_ref(), &state, &diagnosis_id);
                 return;
@@ -249,7 +254,12 @@ fn run_collect_evidence(
     Ok(())
 }
 
-async fn run_analyze_diagnosis(app: Option<&AppHandle>, state: &Arc<AppState>, diagnosis_id: &str) -> Result<(), String> {
+async fn run_analyze_diagnosis(
+    app: Option<&AppHandle>,
+    state: &Arc<AppState>,
+    diagnosis_id: &str,
+    auto_save_report: bool,
+) -> Result<(), String> {
     if state.is_cancelled(diagnosis_id) {
         return Err("诊断已取消".to_string());
     }
@@ -319,15 +329,18 @@ async fn run_analyze_diagnosis(app: Option<&AppHandle>, state: &Arc<AppState>, d
     let mut acc = String::new();
     let report = llm::chat_completion_stream_with_system(&settings, system_prompt, &prompt, |chunk| {
         acc.push_str(chunk);
+        let cleaned = llm::clean_llm_output(&acc);
         if let Some(app_handle) = app {
-            let _ = app_handle.emit(
-                "diagnosis:chunk",
-                ChunkEventPayload {
-                    diagnosis_id: diagnosis_id.to_string(),
-                    chunk: chunk.to_string(),
-                    full_text: acc.clone(),
-                },
-            );
+            if !cleaned.is_empty() {
+                let _ = app_handle.emit(
+                    "diagnosis:chunk",
+                    ChunkEventPayload {
+                        diagnosis_id: diagnosis_id.to_string(),
+                        chunk: chunk.to_string(),
+                        full_text: cleaned,
+                    },
+                );
+            }
         }
     })
     .await
@@ -371,11 +384,13 @@ async fn run_analyze_diagnosis(app: Option<&AppHandle>, state: &Arc<AppState>, d
     )
     .map_err(|e| e.to_string())?;
 
-    let updated = db::get_diagnosis_session(&conn, diagnosis_id).map_err(|e| e.to_string())?;
-    if let Some(session) = updated {
-        let label = scenarios::scenario_name(&session.scenario_id);
-        if let Err(e) = db::save_report_from_diagnosis(&conn, &session, label) {
-            log::warn!("auto save report failed: {}", e);
+    if auto_save_report {
+        let updated = db::get_diagnosis_session(&conn, diagnosis_id).map_err(|e| e.to_string())?;
+        if let Some(session) = updated {
+            let label = scenarios::scenario_name(&session.scenario_id);
+            if let Err(e) = db::save_report_from_diagnosis(&conn, &session, label) {
+                log::warn!("auto save report failed: {}", e);
+            }
         }
     }
 

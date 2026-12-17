@@ -543,7 +543,7 @@ pub fn steps_for_scenario(scenario_id: &str) -> Vec<CollectStepDef> {
                 id: "oom_log",
                 title: "系统 OOM 日志",
                 step_type: CollectStepType::Exec(
-                    "dmesg -T 2>/dev/null | grep -i 'out of memory\\|killed process' | tail -20",
+                    "dmesg -T 2>/dev/null | grep -i 'out of memory\\|killed process' | tail -20 || dmesg 2>/dev/null | grep -i 'out of memory\\|killed process' | tail -20",
                 ),
             },
             CollectStepDef {
@@ -567,46 +567,52 @@ pub fn steps_for_scenario(scenario_id: &str) -> Vec<CollectStepDef> {
             host_basic(),
             CollectStepDef {
                 id: "cpu_load",
-                title: "CPU 与负载",
+                title: "CPU 与系统负载",
                 step_type: CollectStepType::Exec(
-                    "cat /proc/loadavg; mpstat -P ALL 1 1 2>/dev/null; ps aux --sort=-%cpu | head -10",
+                    "nproc; cat /proc/loadavg; vmstat 1 2 2>/dev/null; mpstat -P ALL 1 1 2>/dev/null || top -bn1 2>/dev/null | head -12; ps aux --sort=-%cpu | head -10",
                 ),
             },
             CollectStepDef {
                 id: "memory",
-                title: "内存与 Swap",
+                title: "内存、Swap 与 Top 内存进程",
                 step_type: CollectStepType::Exec(
-                    "free -h; cat /proc/meminfo | grep -E 'Mem|Swap|Available'",
+                    "free -h 2>/dev/null || free -m; cat /proc/meminfo | grep -E 'MemTotal|MemAvailable|MemFree|SwapTotal|SwapFree|Dirty|Writeback'; ps aux --sort=-%mem | head -10",
                 ),
             },
             CollectStepDef {
                 id: "disk",
-                title: "磁盘与 Inode",
-                step_type: CollectStepType::Exec("df -h; df -i"),
+                title: "磁盘容量、Inode 与 IO 状态",
+                step_type: CollectStepType::Exec(
+                    "df -h; df -i; mount | grep -E ' ro[,)]' || echo no_readonly_mount; iostat -xz 1 1 2>/dev/null | tail -20 || true",
+                ),
             },
             CollectStepDef {
                 id: "network",
-                title: "网络状态",
+                title: "网络接口、连接分布与监听端口",
                 step_type: CollectStepType::Exec(
-                    "ip -br a 2>/dev/null; ss -s 2>/dev/null; ss -lntp 2>/dev/null | head -20",
+                    "ip -br a 2>/dev/null || ip addr 2>/dev/null || ifconfig -a 2>/dev/null; ip -s link 2>/dev/null | head -30; ss -tan 2>/dev/null | awk 'NR>1{s[$1]++} END{for(k in s) print k,s[k]}' || netstat -tan 2>/dev/null | awk 'NR>2{s[$6]++} END{for(k in s) print k,s[k]}'; ss -lntp 2>/dev/null | head -20 || netstat -lntp 2>/dev/null | head -20",
+                ),
+            },
+            CollectStepDef {
+                id: "proc_anomaly",
+                title: "僵尸与不可中断(D)进程",
+                step_type: CollectStepType::Exec(
+                    "ps -eo stat,pid,ppid,user,%cpu,%mem,comm 2>/dev/null | awk '$1 ~ /^[DZ]/' | head -20 || echo none",
                 ),
             },
             CollectStepDef {
                 id: "services",
-                title: "异常系统服务",
+                title: "异常服务、文件句柄与时钟同步",
                 step_type: CollectStepType::Exec(
-                    "systemctl list-units --type=service --state=failed 2>/dev/null | head -15",
+                    "systemctl list-units --type=service --state=failed 2>/dev/null | head -15 || service --status-all 2>/dev/null | head -20; cat /proc/sys/fs/file-nr 2>/dev/null; timedatectl 2>/dev/null | head -6 || chronyc tracking 2>/dev/null | head -8 || ntpq -p 2>/dev/null | head -10 || date",
                 ),
             },
             CollectStepDef {
                 id: "kernel",
-                title: "内核近期告警",
-                step_type: CollectStepType::Exec("dmesg -T 2>/dev/null | tail -20"),
-            },
-            CollectStepDef {
-                id: "top_mem",
-                title: "Top 内存进程",
-                step_type: CollectStepType::Exec("ps aux --sort=-%mem | head -10"),
+                title: "OOM 与内核异常日志",
+                step_type: CollectStepType::Exec(
+                    "dmesg -T 2>/dev/null | grep -iE 'oom|out of memory|killed process|segfault|i/o error' | tail -15 || dmesg 2>/dev/null | grep -iE 'oom|out of memory|killed process|segfault|i/o error' | tail -15; dmesg -T 2>/dev/null | tail -15 || dmesg 2>/dev/null | tail -15",
+                ),
             },
         ],
         "health_java" => vec![
@@ -780,6 +786,7 @@ mod scenario_tests {
             "java_oom",
             "host_overview",
             "cpu_high",
+            "health_server",
             "mysql_slow",
             "redis_issue",
             "nginx_error",

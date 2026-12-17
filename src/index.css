@@ -110,6 +110,26 @@
     @apply border-l-4 border-accent pl-4 py-1 my-3 text-text-secondary bg-accent/5 rounded-r-lg;
   }
 
+  .markdown-body table {
+    @apply w-full border-collapse text-sm;
+  }
+
+  .markdown-body thead th {
+    @apply bg-surface-elevated text-left text-xs font-semibold text-text-primary px-3.5 py-2.5 border-b border-border whitespace-nowrap;
+  }
+
+  .markdown-body tbody td {
+    @apply px-3.5 py-2.5 text-sm text-text-secondary border-b border-border/60 align-top leading-relaxed;
+  }
+
+  .markdown-body tbody tr:last-child td {
+    @apply border-b-0;
+  }
+
+  .markdown-body tbody tr:nth-child(even) {
+    @apply bg-surface-elevated/40;
+  }
+
   .plan-markdown.markdown-body h1 {
     @apply text-base font-semibold mt-0 mb-3 text-text-primary;
   }

@@ -70,6 +70,7 @@ pub fn run() {
             commands::get_diagnosis_result,
             commands::diagnosis_chat_cmd,
             commands::save_diagnosis_report,
+            commands::save_batch_inspection_report,
             commands::list_reports,
             commands::get_report,
             commands::delete_report,
