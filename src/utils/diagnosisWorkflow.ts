@@ -14,18 +14,15 @@ export function waitForStatus(
   diagnosisId: string,
   until: string[],
   onTick: (status: string, steps: StepProgress[]) => void,
-  onChunk?: (fullText: string) => void,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let unlistenProgress: (() => void) | null = null;
-    let unlistenChunk: (() => void) | null = null;
     let timer = 0;
 
     const cleanup = () => {
       if (timer) clearInterval(timer);
       unlistenProgress?.();
-      unlistenChunk?.();
     };
 
     const handleStatus = async (status: string, steps: StepProgress[]) => {
@@ -55,17 +52,6 @@ export function waitForStatus(
       if (settled) unlisten();
       else unlistenProgress = unlisten;
     }).catch(() => {});
-
-    if (onChunk) {
-      listen<{ diagnosis_id: string; chunk: string; full_text: string }>('diagnosis:chunk', (event) => {
-        if (!settled && event.payload.diagnosis_id === diagnosisId) {
-          onChunk(event.payload.full_text);
-        }
-      }).then((unlisten) => {
-        if (settled) unlisten();
-        else unlistenChunk = unlisten;
-      }).catch(() => {});
-    }
 
     // Fallback poll at 1500ms in case an event is missed
     timer = window.setInterval(async () => {

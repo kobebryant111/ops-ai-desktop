@@ -14,6 +14,7 @@ import type { CustomScenario, DiagnosisResult, NavContext, Resource, Scenario, S
 
 interface Props {
   nav: NavContext;
+  active?: boolean;
 }
 
 type DiagnosisCategory = 'server' | 'java' | 'mysql' | 'redis' | 'nginx';
@@ -42,7 +43,7 @@ function statusLabel(status: string, phase: Phase) {
   return map[status] || status;
 }
 
-export function FaultAnalysisPage({ nav }: Props) {
+export function FaultAnalysisPage({ nav, active = true }: Props) {
   const [servers, setServers] = useState<Server[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
@@ -68,7 +69,6 @@ export function FaultAnalysisPage({ nav }: Props) {
   const [msgOk, setMsgOk] = useState(true);
   const [busy, setBusy] = useState(false);
   const [activeDiagnosisId, setActiveDiagnosisId] = useState('');
-  const [streamingMarkdown, setStreamingMarkdown] = useState('');
 
   const typedResources = useMemo(
     () => (category === 'server' ? [] : resources.filter((r) => r.type === category)),
@@ -103,8 +103,12 @@ export function FaultAnalysisPage({ nav }: Props) {
   };
 
   useEffect(() => {
+    if (!active) return;
     api.listServers().then(setServers).catch(console.error);
-  }, []);
+    if (serverId) {
+      api.listResources(serverId).then(setResources).catch(console.error);
+    }
+  }, [active, serverId]);
 
   useEffect(() => {
     if (nav.serverId) setServerId(nav.serverId);
@@ -237,14 +241,11 @@ export function FaultAnalysisPage({ nav }: Props) {
       await waitForStatus(diagnosis_id, ['evidence_ready'], onStatusTick);
 
       setPhase('analyzing');
-      setStreamingMarkdown('');
       flash('证据采集完成，正在 AI 分析…', true);
       await api.analyzeDiagnosis(diagnosis_id);
       setStatus('analyzing');
 
-      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick, (text) => {
-        setStreamingMarkdown(text);
-      });
+      await waitForStatus(diagnosis_id, ['success', 'partial'], onStatusTick);
 
       const res = await api.getDiagnosisResult(diagnosis_id);
       const markdown = getReportMarkdown(res);
@@ -266,7 +267,6 @@ export function FaultAnalysisPage({ nav }: Props) {
     } finally {
       setBusy(false);
       setActiveDiagnosisId('');
-      setStreamingMarkdown('');
     }
   };
 
@@ -330,15 +330,7 @@ export function FaultAnalysisPage({ nav }: Props) {
         <div className="rounded-xl border border-accent/30 bg-accent/5 px-4 py-3 flex items-center gap-3">
           <span className="inline-block w-4 h-4 border-2 border-accent border-t-transparent rounded-full animate-spin" />
           <span className="text-sm">{statusLabel(status, phase)}</span>
-          {busy && streamingMarkdown && (
-        <Card title="AI 故障分析中（实时输出）">
-          <div className="max-h-[360px] overflow-y-auto pr-2">
-            <MarkdownView content={streamingMarkdown} />
-          </div>
-        </Card>
-      )}
-
-      {steps.length > 0 && (
+          {steps.length > 0 && (
             <span className="text-xs text-text-muted ml-auto">
               {steps.filter((s) => s.status === 'success').length}/{steps.length} 步
             </span>

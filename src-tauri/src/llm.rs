@@ -117,6 +117,7 @@ where
     });
 
     let client = reqwest::Client::builder()
+        .http1_only()
         .timeout(std::time::Duration::from_millis(settings.ai_timeout_ms))
         .build()
         .map_err(|e| e.to_string())?;
@@ -125,6 +126,8 @@ where
         .post(url)
         .header("Authorization", format!("Bearer {}", settings.ai_api_key))
         .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .header("Accept-Encoding", "identity")
         .json(&body)
         .send()
         .await
@@ -158,34 +161,79 @@ where
 
     let mut full = String::new();
     let mut line_buf = String::new();
-    while let Some(bytes) = resp.chunk().await.map_err(|e| format!("流式读取失败: {e}"))? {
-        let s = String::from_utf8_lossy(&bytes);
-        line_buf.push_str(&s);
-        while let Some(pos) = line_buf.find('\n') {
-            let line = line_buf[..pos].trim().to_string();
-            line_buf.drain(..=pos);
-            if let Some(data) = line.strip_prefix("data:") {
-                let data = data.trim();
-                if data == "[DONE]" || data.is_empty() {
-                    continue;
-                }
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
-                    if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
-                        if !delta.is_empty() {
-                            full.push_str(delta);
-                            on_chunk(delta);
-                        }
+    let mut saw_done = false;
+    let mut stream_err: Option<String> = None;
+
+    loop {
+        match resp.chunk().await {
+            Ok(Some(bytes)) => {
+                let s = String::from_utf8_lossy(&bytes);
+                line_buf.push_str(&s);
+                while let Some(pos) = line_buf.find('\n') {
+                    let line = line_buf[..pos].trim().to_string();
+                    line_buf.drain(..=pos);
+                    if process_sse_line(&line, &mut full, &mut on_chunk) {
+                        saw_done = true;
                     }
                 }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                stream_err = Some(e.to_string());
+                break;
             }
         }
     }
 
+    if !line_buf.trim().is_empty() {
+        let rem = line_buf.trim().to_string();
+        if process_sse_line(&rem, &mut full, &mut on_chunk) {
+            saw_done = true;
+        }
+    }
+
     let cleaned = clean_llm_output(&full);
+    if let Some(err) = stream_err {
+        if saw_done || cleaned.chars().count() >= 120 {
+            log::warn!("SSE 流结束时出现解码告警 ({err})，已保留已接收内容");
+            return Ok(cleaned);
+        }
+        log::warn!("SSE 流式读取失败 ({err})，自动回退为非流式请求");
+        let fallback = chat_completion_with_system(settings, system_prompt, user_prompt).await?;
+        on_chunk(&fallback);
+        return Ok(fallback);
+    }
+
     if cleaned.is_empty() {
-        return Err("大模型返回为空".to_string());
+        let fallback = chat_completion_with_system(settings, system_prompt, user_prompt).await?;
+        on_chunk(&fallback);
+        return Ok(fallback);
     }
     Ok(cleaned)
+}
+
+fn process_sse_line<F: FnMut(&str)>(line: &str, full: &mut String, on_chunk: &mut F) -> bool {
+    if let Some(data) = line.strip_prefix("data:") {
+        let data = data.trim();
+        if data == "[DONE]" {
+            return true;
+        }
+        if data.is_empty() {
+            return false;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+            if let Some(delta) = v["choices"][0]["delta"]["content"]
+                .as_str()
+                .or_else(|| v["choices"][0]["message"]["content"].as_str())
+            {
+                if !delta.is_empty() {
+                    full.push_str(delta);
+                    on_chunk(delta);
+                }
+            }
+        }
+    }
+    false
 }
 
 pub async fn chat_with_history(

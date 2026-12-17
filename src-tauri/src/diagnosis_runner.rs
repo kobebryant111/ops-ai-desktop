@@ -17,13 +17,6 @@ struct ProgressEventPayload {
     steps: Vec<StepProgress>,
 }
 
-#[derive(Clone, Serialize)]
-struct ChunkEventPayload {
-    diagnosis_id: String,
-    chunk: String,
-    full_text: String,
-}
-
 fn emit_progress(app: Option<&AppHandle>, state: &Arc<AppState>, diagnosis_id: &str) {
     if let Some(app) = app {
         let p = state.get_progress(diagnosis_id);
@@ -326,25 +319,9 @@ async fn run_analyze_diagnosis(
         llm::FAULT_ANALYSIS_SYSTEM_PROMPT
     };
 
-    let mut acc = String::new();
-    let report = llm::chat_completion_stream_with_system(&settings, system_prompt, &prompt, |chunk| {
-        acc.push_str(chunk);
-        let cleaned = llm::clean_llm_output(&acc);
-        if let Some(app_handle) = app {
-            if !cleaned.is_empty() {
-                let _ = app_handle.emit(
-                    "diagnosis:chunk",
-                    ChunkEventPayload {
-                        diagnosis_id: diagnosis_id.to_string(),
-                        chunk: chunk.to_string(),
-                        full_text: cleaned,
-                    },
-                );
-            }
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let report = llm::chat_completion_with_system(&settings, system_prompt, &prompt)
+        .await
+        .map_err(|e| e.to_string())?;
 
     if state.is_cancelled(diagnosis_id) {
         let conn = state.db.lock().map_err(|e| e.to_string())?;

@@ -74,7 +74,7 @@ function itemStatusText(s: InspectionItem['status']) {
   return map[s];
 }
 
-export function InspectionPage() {
+export function InspectionPage({ active = true }: { active?: boolean }) {
   const [servers, setServers] = useState<Server[]>([]);
   const [resourcesByServer, setResourcesByServer] = useState<Record<string, Resource[]>>({});
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -85,6 +85,7 @@ export function InspectionPage() {
   const [previewItem, setPreviewItem] = useState<InspectionItem | null>(null);
   const [batchMsg, setBatchMsg] = useState('');
   const cancelRef = useRef(false);
+  const initializedRef = useRef(false);
 
   const load = useCallback(async () => {
     const [srvList, resList] = await Promise.all([api.listServers(), api.listResources()]);
@@ -95,12 +96,17 @@ export function InspectionPage() {
       grouped[r.server_id].push(r);
     }
     setResourcesByServer(grouped);
-    setSelectedIds(srvList.map((s) => s.id));
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      setSelectedIds(srvList.map((s) => s.id));
+    }
   }, []);
 
   useEffect(() => {
-    load().catch(console.error);
-  }, [load]);
+    if (active) {
+      load().catch(console.error);
+    }
+  }, [active, load]);
 
   const systemGroups = useMemo(() => {
     const map = new Map<string, string[]>();

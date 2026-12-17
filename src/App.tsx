@@ -26,30 +26,33 @@ function App() {
 
   return (
     <AppShell active={settingsOpen ? 'settings' : tab} onNavigate={handleNav}>
-      {settingsOpen ? (
-        <SettingsPage onClose={() => setSettingsOpen(false)} />
-      ) : (
-        <>
-          {tab === 'dashboard' && (
-            <DashboardPage
-              onNavigate={(t, ctx) => {
-                if (t === 'settings') {
-                  setSettingsOpen(true);
-                  return;
-                }
-                setNav(ctx || {});
-                setTab(t);
-              }}
-            />
-          )}
-          {tab === 'servers' && <ServersPage />}
-          {tab === 'resources' && <ResourcesPage initialServerId={nav.serverId} />}
-          {tab === 'diagnosis' && <HealthDiagnosisPage nav={nav} />}
-          {tab === 'fault_analysis' && <FaultAnalysisPage nav={nav} />}
-          {tab === 'inspection' && <InspectionPage />}
-          {tab === 'reports' && <ReportsPage initialReportId={nav.reportId} />}
-        </>
+      {settingsOpen && <SettingsPage onClose={() => setSettingsOpen(false)} />}
+      {!settingsOpen && tab === 'dashboard' && (
+        <DashboardPage
+          onNavigate={(t, ctx) => {
+            if (t === 'settings') {
+              setSettingsOpen(true);
+              return;
+            }
+            setNav(ctx || {});
+            setTab(t);
+          }}
+        />
       )}
+      {!settingsOpen && tab === 'servers' && <ServersPage />}
+      {!settingsOpen && tab === 'resources' && <ResourcesPage initialServerId={nav.serverId} />}
+      {!settingsOpen && tab === 'reports' && <ReportsPage initialReportId={nav.reportId} />}
+
+      {/* Keep long-running diagnosis & inspection pages mounted so in-progress state persists across tab switches */}
+      <div className={!settingsOpen && tab === 'diagnosis' ? '' : 'hidden'}>
+        <HealthDiagnosisPage nav={nav} active={!settingsOpen && tab === 'diagnosis'} />
+      </div>
+      <div className={!settingsOpen && tab === 'fault_analysis' ? '' : 'hidden'}>
+        <FaultAnalysisPage nav={nav} active={!settingsOpen && tab === 'fault_analysis'} />
+      </div>
+      <div className={!settingsOpen && tab === 'inspection' ? '' : 'hidden'}>
+        <InspectionPage active={!settingsOpen && tab === 'inspection'} />
+      </div>
     </AppShell>
   );
 }
